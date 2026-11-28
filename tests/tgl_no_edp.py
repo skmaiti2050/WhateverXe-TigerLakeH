@@ -18,7 +18,7 @@ fixture=r'''
 #include <initializer_list>
 #include <sys/mman.h>
 constexpr uint32_t kIOReturnNoDevice=0xe00002c0;
-struct XE { bool tglActive{},display13FramebufferRequested{}; uintptr_t orgTGLRunAUX{};
+struct XE { bool tglActive{},display13FramebufferRequested{},tglEDPRefDiagRequested{}; void *tglObservationController{}; uintptr_t orgTGLRunAUX{};
  static uint32_t wrapTGLRunAUX(void*,uint32_t,uint32_t*,uint32_t,bool); } object,*callbackXE=&object;
 #define FunctionCast(f,p) reinterpret_cast<decltype(&f)>(p)
 bool requested;unsigned queries,nativeCalls,observerCalls,publications,powerRefs=5;
@@ -32,7 +32,7 @@ struct IORegistryEntry {
   assert(count==publishedCount+1);publishedCount=count;++publications;
  }
 };
-void tglAUXRecord(void *port,uint32_t event,bool done,uint32_t result,uint32_t command,uint32_t args,uint32_t header,uint32_t packet){
+void tglAUXRecord(void *port,uint32_t event,bool done,uint32_t result,uint32_t command,uint32_t args,uint32_t header,uint32_t packet,uint32_t=0,uint32_t=0,uint32_t=0,uint32_t=0){
  assert(port==expectedPort && event==0 && command==expectedCommand);
  assert(args==(expectedLength|(uint32_t(expectedFlag)<<16)) && header==originalHeader);
  if(!done)assert(observerCalls==0 && result==0 && packet==originalHeader);
