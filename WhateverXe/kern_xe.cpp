@@ -12884,7 +12884,7 @@ bool XE::processTGLAccelerator(KernelPatcher &patcher, size_t index, mach_vm_add
 				auto loadSite=reinterpret_cast<uint8_t *>(address+0x3AA02);
 				hostOK=hostOK && size>0x3AA47 && !memcmp(loadSite,loadBlock,sizeof(loadBlock));
 				// Check the optional S0 ABI before the host route rewrites the IRQ entry.
-                const uint8_t s0IRQEntry[] {0x55,0x48,0x89,0xE5,0x53,0x50,0x48,0x89,0xFB};
+                static const uint8_t s0IRQEntry[] {0x55,0x48,0x89,0xE5,0x53,0x50,0x48,0x89,0xFB};
                 const bool s0IRQEntryQualified=hostOK && size>=0x4A778+sizeof(s0IRQEntry) &&
                  !memcmp(reinterpret_cast<void *>(address+0x4A778),s0IRQEntry,sizeof(s0IRQEntry));
                 if (hostOK) hostOK=patcher.routeMultiple(index,host,arrsize(host),address,size);
