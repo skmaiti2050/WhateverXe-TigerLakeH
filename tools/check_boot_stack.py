@@ -38,6 +38,14 @@ TEMPLATE_LIMITS = {
     '_ZN10AlderLakeS4Boot7prepareI': 2304,
     '_ZN13Display13Boot9normalizeI': 1280,
 }
+# Explicit synchronous caller/helper pairs. These are local frame-sum
+# ceilings, not a bound on deeper, indirect or native kernel frames.
+DIRECT_CHAIN_LIMITS = {
+    ('_ZN2XE15processKextFullER13KernelPatchermym',
+     '_ZN2XE25installTGLEDPRefDiagRouteER13KernelPatchermym'): 6144,
+    ('_ZL15tglHostCSBFatalPKcPKjPv',
+     '_ZL22tglHostCSBFatalWitnessPKjRy'): 3320,
+}
 REQUIRED = {
     '_ZN2XE13processKernelER13KernelPatcherP10DeviceInfo',
     '_ZN2XE13adlnBootstrapEP11IOPCIDevice',
@@ -107,6 +115,11 @@ def check(paths):
     missing = REQUIRED - frames.keys()
     if missing:
         raise ValueError(f'missing stack records: {sorted(missing)}')
+    for chain, limit in DIRECT_CHAIN_LIMITS.items():
+        if all(symbol in frames for symbol in chain):
+            total = sum(frames[symbol]['bytes'] for symbol in chain)
+            if total > limit:
+                raise ValueError(f'kernel stack caller/helper sum exceeds budget: {chain}: {total} > {limit}')
     return frames
 
 

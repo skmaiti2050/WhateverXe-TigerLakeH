@@ -786,6 +786,7 @@ private:
 	static void wrapTGLEnableAUXPower(void *power, uint32_t ddi);
 	static void wrapTGLDisableAUXPower(void *power, uint32_t ddi);
 	static uint32_t wrapTGLRunAUX(void *port, uint32_t command, uint32_t *packet, uint32_t length, bool flag);
+	static void tglRunAUXWitness(void *port, bool done, uint32_t result);
 	static void tglTimeEvent(uint32_t stage, uint32_t id, bool done, uint32_t arg, uint32_t result);
 
 	mach_vm_address_t orgTGLTrainingPattern {}, orgTGLPowerDDIState {};

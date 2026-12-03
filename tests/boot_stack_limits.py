@@ -31,6 +31,14 @@ with tempfile.TemporaryDirectory(prefix='wex-stack-limits-') as tmp:
  }
  for symbol,size in old.items():
   extra.write_text(line(symbol,size));rejects([core,extra])
+ # A noinline split must not hide a larger direct synchronous pair.
+ for (caller,helper),old_pair,new_pair in [
+  (('_ZN2XE15processKextFullER13KernelPatchermym',
+    '_ZN2XE25installTGLEDPRefDiagRouteER13KernelPatchermym'),(6072,184),(5352,184)),
+  (('_ZL15tglHostCSBFatalPKcPKjPv','_ZL22tglHostCSBFatalWitnessPKjRy'),(1976,1816),(1976,1096)),
+ ]:
+  extra.write_text(line(caller,old_pair[0])+line(helper,old_pair[1]));rejects([core,extra])
+  extra.write_text(line(caller,new_pair[0])+line(helper,new_pair[1]));module.check([core,extra])
  # Shared inline bodies can recur; every occurrence must satisfy its budget.
  core.write_text(baseline+line('_shared',128));extra.write_text(line('_shared',256))
  assert module.check(p)['_shared']['bytes']==256

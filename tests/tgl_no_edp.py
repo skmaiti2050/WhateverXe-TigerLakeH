@@ -39,6 +39,8 @@ void tglAUXRecord(void *port,uint32_t event,bool done,uint32_t result,uint32_t c
  else assert(observerCalls==1 && result==nativeResult && packet==((expectedPacket&&expectedLength>=4)?(originalHeader^0x12345678):0));
  ++observerCalls;
 }
+// -wex-tgl-edp-refdiag receipts live in XE::tglRunAUXWitness (off here).
+void tglRunAUXWitness(void*,bool,uint32_t){}
 uint32_t native(void *port,uint32_t command,uint32_t *packet,uint32_t length,bool flag){
  assert(port==expectedPort && command==expectedCommand && packet==expectedPacket && length==expectedLength && flag==expectedFlag);
  assert(observerCalls==1 && powerRefs==5);++nativeCalls;

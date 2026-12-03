@@ -149,6 +149,15 @@ Metal pixel reproducers on hardware to qualify the correction.
 The correction and independent GPU reproducers were contributed by Rulez777
 in the [Surface Laptop 4 project](https://github.com/Rulez777/Surface-Laptop-4-Tahoe-Hackintosh/tree/be9491b67ea0c9c021cff3dc6b0b985f4fa33b34/research/graphics-v017-tests).
 
+`boot_stack_limits` checks all emitted function frames and two explicitly
+reviewed synchronous caller/helper sums; passing is not a bound on the full
+kernel stack. `tgl_s0_evidence_routes` also executes the production fatal
+witness formatter with independent expected text, matched and mismatched
+entry/thread receipts, missing publication and maximal values. Smaller
+test-only output buffers check prefix truncation across the formatting calls;
+the real 1200-byte output is checked separately. No GPU or native panic is
+executed by these tests.
+
 `tgl_recovery` runs the production wrapper and helper against ABI-matched
 reset, scheduler, event-machine, submit and wait callees. The exact TGL donor's
 successful non-render branch provides the increment/submit/one-second wait
