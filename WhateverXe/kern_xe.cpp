@@ -4814,6 +4814,7 @@ void XE::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 	// Opt-in workaround: on some TGL-H GT1 parts (seen on i7-11850H, physical 9A60) a GPU_TICKS
 	// (0x2910) read hangs the machine with a machine check. The donor treats 0 as "no sample".
 	tglSkipGPUTicks=checkKernelArgument("-wex-skip-gputicks");
+	tglHDAWake=checkKernelArgument("-wex-tgl-hdawake");
 	IORegistryEntry::getRegistryRoot()->setProperty("WhateverXeSkipGPUTicks",tglSkipGPUTicks);
     // ADLP_LOAD_ONLY_KERNEL: do not enter TGL MMIO/FIA, bootstrap or VM setup.
     const auto physicalEntry=XELP::deviceEntry(xeProfile.identity);
@@ -19053,9 +19054,37 @@ struct TGLBootReadoutIO {
  uint32_t read(uint32_t r){return *reinterpret_cast<volatile uint32_t *>(state.base+r);}
  void nativeGetPG4(){get(power,4);}void nativePutPG4(){put(power,4);}
 };
+// -wex-tgl-hdawake (experiment, default off): after native PowerWell init take
+// ONE native reference on PG3 through the donor's own enablePowerWellPG, so the
+// audio-capable well stays up for AppleHDA. No raw register writes. Refcounts
+// (donor +0x20..+0x34) and PWR_WELL_CTL are recorded before/after.
+static uint32_t tglHDAWakeDone;
+__attribute__((noinline)) static void tglHDAWakeExperiment(mach_vm_address_t enablePG,void *power,void *controller) {
+ if(!power || !enablePG)return;
+ uint32_t expected=0;
+ if(!__atomic_compare_exchange_n(&tglHDAWakeDone,&expected,1,false,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED))return;
+ auto p=static_cast<uint8_t *>(power);
+ if(*reinterpret_cast<void **>(p+0x10)!=controller)return;
+ uint32_t rec[16] {};
+ auto &st=tglTCBootstrap;
+ const bool mmio=__atomic_load_n(&st.stage,__ATOMIC_ACQUIRE)==2 && st.base && st.record[15]>=0x45408;
+ for(unsigned i=0;i<6;i++)rec[i]=*reinterpret_cast<uint32_t *>(p+0x20+4*i);
+ if(mmio){rec[8]=*reinterpret_cast<volatile uint32_t *>(st.base+0x45400);rec[9]=*reinterpret_cast<volatile uint32_t *>(st.base+0x45404);}
+ reinterpret_cast<void (*)(void *,uint32_t)>(enablePG)(power,3);
+ for(unsigned i=0;i<6;i++)rec[16-6+i]=*reinterpret_cast<uint32_t *>(p+0x20+4*i);
+ // layout: [0..5] refs before, [8,9] ctl before, [10..15] refs after
+ uint32_t ctl[2] {};
+ if(mmio){ctl[0]=*reinterpret_cast<volatile uint32_t *>(st.base+0x45400);ctl[1]=*reinterpret_cast<volatile uint32_t *>(st.base+0x45404);}
+ IORegistryEntry::getRegistryRoot()->setProperty("TGLHDAWakeRefs",rec,sizeof(rec));
+ IORegistryEntry::getRegistryRoot()->setProperty("TGLHDAWakeCtlAfter",ctl,sizeof(ctl));
+ IORegistryEntry::getRegistryRoot()->setProperty("TGLHDAWakeMMIO",mmio);
+ SYSLOG("xe","TGLHDAWAKE PG3 ref taken refs before %u %u %u %u after %u %u %u %u ctl %08x %08x -> %08x %08x mmio %d",
+  rec[0],rec[1],rec[2],rec[3],rec[10],rec[11],rec[12],rec[13],rec[8],rec[9],ctl[0],ctl[1],mmio);
+}
 void XE::wrapTGLPowerInit(void *power,void *controller) {
  auto self=callbackXE;
  FunctionCast(wrapTGLPowerInit,self->orgTGLPowerInit)(power,controller);
+ if(self->tglHDAWake)tglHDAWakeExperiment(self->tglEnablePG,power,controller);
  uint32_t expected=0;
  if(!__atomic_compare_exchange_n(&tglBootReadoutStage,&expected,1,false,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED))return;
  auto &state=tglTCBootstrap;auto c=static_cast<uint8_t *>(controller);auto p=static_cast<uint8_t *>(power);
