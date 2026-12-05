@@ -23,6 +23,7 @@
 #include <Headers/kern_disasm.hpp>
 #include <Headers/kern_crypto.hpp>
 #include "kern_alderlake_n.hpp"
+static bool tglHDACRSTArg; // -wex-tgl-hdacrst: one-shot HDA controller CRST pulse
 static mach_vm_address_t tglHDASetAudioProps; // donor AppleIntelFramebuffer::setAudioProperties (-wex-tgl-hdawake)
 #include "kern_xelp_device.hpp"
 #include "kern_xelp_memory_layout.hpp"
@@ -4816,6 +4817,8 @@ void XE::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 	// (0x2910) read hangs the machine with a machine check. The donor treats 0 as "no sample".
 	tglSkipGPUTicks=checkKernelArgument("-wex-skip-gputicks");
 	tglHDAWake=checkKernelArgument("-wex-tgl-hdawake");
+	tglHDACRST=checkKernelArgument("-wex-tgl-hdacrst");
+	tglHDACRSTArg=tglHDACRST;
 	IORegistryEntry::getRegistryRoot()->setProperty("WhateverXeSkipGPUTicks",tglSkipGPUTicks);
     // ADLP_LOAD_ONLY_KERNEL: do not enter TGL MMIO/FIA, bootstrap or VM setup.
     const auto physicalEntry=XELP::deviceEntry(xeProfile.identity);
@@ -19101,6 +19104,7 @@ struct TGLHDAFBSnap {uint32_t ms,port,f1e0,f1e2,hdmi,f428a,aud424c,idx,rec225;};
 static TGLHDAFBSnap tglHDAFBSnaps[64];
 static uint32_t tglHDAFBCount;
 static bool tglHDAKicked[8];
+static uint32_t tglHDAGateMs;
 static TGLHDAFBSnap tglHDAFBLast[8];
 __attribute__((noinline)) static void tglHDASnapFB(uint32_t ms) {
  auto match=IOService::serviceMatching("AppleIntelFramebuffer");if(!match)return;
@@ -19117,6 +19121,7 @@ __attribute__((noinline)) static void tglHDASnapFB(uint32_t ms) {
   if(tglHDAFBCount && !memcmp(&l.port,&n.port,sizeof(n)-sizeof(uint32_t)) && l.ms)continue;
   if(tglHDAFBCount<64){tglHDAFBSnaps[tglHDAFBCount++]=n;}
   l=n;
+  if(n.f1e0 && n.aud424c && !tglHDAGateMs)tglHDAGateMs=ms|1;
   if(!n.aud424c)tglHDAKicked[n.port]=false;
   else if(tglHDASetAudioProps && !tglHDAKicked[n.port]) {
    // Donor computes audio-codec-info before setupDisplayResources raises the
@@ -19185,6 +19190,31 @@ __attribute__((noinline)) static void tglHDAFastPCH(TGLHDASampler &h,uint32_t ms
  SYSLOG("xe","TGLHDAEV %u ms gctl %08x wake|state %08x intsts %08x corb/rirb wp %04x ctl(corb|rirb) %04x cmd %04x",e.ms,e.gctl,e.wakestate,e.intsts,e.corbwp_rirbwp,e.ctl,e.cmd);
  IORegistryEntry::getRegistryRoot()->setProperty("TGLHDAEv",tglHDAEvs,tglHDAEvCount*sizeof(TGLHDAEv));
 }
+// -wex-tgl-hdacrst: one-shot pulse of the HDA controller CRST (GCTL bit 0)
+// ~3 s after an online display raised the audio gate, then watch STATESTS.
+// Writes only GCTL.CRST of the PCH HDA controller; AppleHDA is left to its
+// own devices (audio may stay dead until reboot - experiment only).
+static bool tglHDACRSTDone;
+__attribute__((noinline)) static void tglHDACRSTPulse(TGLHDASampler &h) {
+ tglHDACRSTDone=true;
+ auto m=reinterpret_cast<volatile uint8_t *>(h.hdaMap->getVirtualAddress());
+ auto gctl=reinterpret_cast<volatile uint32_t *>(m+0x08);
+ auto statests=reinterpret_cast<volatile uint16_t *>(m+0x0E);
+ uint32_t rec[8] {};
+ rec[0]=*gctl;rec[1]=*statests;
+ *gctl=*gctl&~1u;
+ unsigned i;for(i=0;i<200 && (*gctl&1);i++)IODelay(10);
+ rec[2]=*gctl;IODelay(200);
+ *gctl=*gctl|1u;
+ for(i=0;i<500 && !(*gctl&1);i++)IODelay(10);
+ rec[3]=*gctl;
+ uint32_t orBits=0;
+ for(i=0;i<500;i++){orBits|=*statests;IODelay(200);} // 100 ms
+ rec[4]=orBits;rec[5]=*statests;rec[6]=*gctl;rec[7]=*reinterpret_cast<volatile uint32_t *>(m+0x24);
+ IORegistryEntry::getRegistryRoot()->setProperty("TGLHDACRST",rec,sizeof(rec));
+ SYSLOG("xe","TGLHDACRST before gctl %08x state %04x | gctl low %08x high %08x | STATESTS or %04x final %04x gctl %08x intsts %08x",
+  rec[0],rec[1],rec[2],rec[3],rec[4],rec[5],rec[6],rec[7]);
+}
 static uint32_t tglHDALastRowMs;
 static void tglHDASample(void *, void *) {
  auto &h=tglHDASampler;
@@ -19207,6 +19237,7 @@ static void tglHDASample(void *, void *) {
   }
   IORegistryEntry::getRegistryRoot()->setProperty("TGLHDASamples",h.v,h.n*sizeof(h.v[0]));
  }
+ if(tglHDACRSTArg && !tglHDACRSTDone && tglHDAGateMs && h.hdaMap && h.hdaMap->getLength()>=0x60 && ms>=tglHDAGateMs+3000)tglHDACRSTPulse(h);
  if(h.n<TGLHDACount){uint64_t d;clock_interval_to_deadline(fast?2:200,kMillisecondScale,&d);thread_call_enter_delayed(h.call,d);}
 }
 __attribute__((noinline)) static void tglHDAStartSampler(void *controller) {

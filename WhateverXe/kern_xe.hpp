@@ -894,6 +894,7 @@ private:
 	__attribute__((noinline)) static bool runXELPMemoryStage(IOService *that, IOPCIDevice *provider);
 	__attribute__((noinline)) static bool configureAlderLakeNWithGT(IOService *that, IOPCIDevice *provider, IOMemoryMap *map, bool &released);
 	bool tglAcceleratorRequested {false}, tglAcceleratorReady {false};
+	bool tglHDACRST {false}; // -wex-tgl-hdacrst: one-shot HDA CRST pulse experiment.
 	bool tglHDAWake {false}; // -wex-tgl-hdawake: PG3 reference experiment (audio well).
 	bool tglSkipGPUTicks {false}; // -wex-skip-gputicks: return 0 for GPU_TICKS (0x2910) reads.
 	mach_vm_address_t orgTGLAcceleratorProbe {}, orgTGLAcceleratorFailure {};
