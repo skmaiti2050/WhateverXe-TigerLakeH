@@ -23,6 +23,7 @@
 #include <Headers/kern_disasm.hpp>
 #include <Headers/kern_crypto.hpp>
 #include "kern_alderlake_n.hpp"
+static bool tglHDALinkArg; // -wex-tgl-hdalink: set LCTL.SPA on HDA multi-links around the CRST pulse
 static bool tglHDACodecWakeArg; // -wex-tgl-hdacodecwake: wrap the CRST pulse in AUD_CHICKENBIT bit15 + CGCTL bit6 clear
 static bool tglHDACRSTArg; // -wex-tgl-hdacrst: one-shot HDA controller CRST pulse
 static mach_vm_address_t tglHDASetAudioProps; // donor AppleIntelFramebuffer::setAudioProperties (-wex-tgl-hdawake)
@@ -4821,6 +4822,7 @@ void XE::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 	tglHDACRST=checkKernelArgument("-wex-tgl-hdacrst");
 	tglHDACRSTArg=tglHDACRST;
 	tglHDACodecWakeArg=checkKernelArgument("-wex-tgl-hdacodecwake");
+	tglHDALinkArg=checkKernelArgument("-wex-tgl-hdalink");
 	IORegistryEntry::getRegistryRoot()->setProperty("WhateverXeSkipGPUTicks",tglSkipGPUTicks);
     // ADLP_LOAD_ONLY_KERNEL: do not enter TGL MMIO/FIA, bootstrap or VM setup.
     const auto physicalEntry=XELP::deviceEntry(xeProfile.identity);
@@ -19197,6 +19199,61 @@ __attribute__((noinline)) static void tglHDAFastPCH(TGLHDASampler &h,uint32_t ms
 // Writes only GCTL.CRST of the PCH HDA controller; AppleHDA is left to its
 // own devices (audio may stay dead until reboot - experiment only).
 static bool tglHDACRSTDone;
+// HDA multi-link (ML) capability + PCI link-related config snapshots. Read only.
+// Layout per Linux hdac_ext: LLCH at 0x14 -> cap chain (id bits 27:16, next 15:0),
+// ML cap id 2; link n regs at ml+0x40+0x40*n (LCAP +0, LCTL +4; SPA bit16, CPA bit23).
+struct TGLHDALinkSnap {uint32_t tag,ms,ml,mlcd,lcap[4],lctl[4],cfg40,cfg44,cfg48,cfg120;};
+static TGLHDALinkSnap tglHDALinkSnaps[8];
+static uint32_t tglHDALinkCount, tglHDAMLOff;
+__attribute__((noinline)) static void tglHDALinkSnapshot(TGLHDASampler &h,uint32_t tag,uint32_t ms) {
+ if(!h.hda||!h.hdaMap||tglHDALinkCount>=8)return;
+ const auto len=h.hdaMap->getLength();if(len<0x100)return;
+ if(!(h.hda->configRead16(4)&2))return;
+ auto m=reinterpret_cast<volatile uint8_t *>(h.hdaMap->getVirtualAddress());
+ TGLHDALinkSnap n {};n.tag=tag;n.ms=ms;
+ uint32_t off=*reinterpret_cast<volatile uint32_t *>(m+0x14)&0xffff;
+ for(unsigned it=0;it<16 && off && off+8<=len;it++) {
+  const uint32_t hdr=*reinterpret_cast<volatile uint32_t *>(m+off);
+  if(((hdr>>16)&0xfff)==2){tglHDAMLOff=n.ml=off;break;}
+  off=hdr&0xffff;
+ }
+ if(n.ml && n.ml+0x40+0x40*3+8<=len) {
+  n.mlcd=*reinterpret_cast<volatile uint32_t *>(m+n.ml+4);
+  for(unsigned l=0;l<4;l++){
+   n.lcap[l]=*reinterpret_cast<volatile uint32_t *>(m+n.ml+0x40+0x40*l);
+   n.lctl[l]=*reinterpret_cast<volatile uint32_t *>(m+n.ml+0x40+0x40*l+4);
+  }
+ }
+ n.cfg40=h.hda->configRead32(0x40);n.cfg44=h.hda->configRead32(0x44);n.cfg48=h.hda->configRead32(0x48);n.cfg120=h.hda->configRead32(0x120);
+ tglHDALinkSnaps[tglHDALinkCount++]=n;
+ SYSLOG("xe","TGLHDALINK tag %u ms %u ml %x mlcd %08x lcap %08x %08x %08x %08x lctl %08x %08x %08x %08x cfg40 %08x cfg44 %08x cfg48 %08x cfg120 %08x",
+  tag,ms,n.ml,n.mlcd,n.lcap[0],n.lcap[1],n.lcap[2],n.lcap[3],n.lctl[0],n.lctl[1],n.lctl[2],n.lctl[3],n.cfg40,n.cfg44,n.cfg48,n.cfg120);
+ IORegistryEntry::getRegistryRoot()->setProperty("TGLHDALink",tglHDALinkSnaps,tglHDALinkCount*sizeof(TGLHDALinkSnap));
+}
+// Set SPA on every plausible link and wait for CPA; returns bitmask of links we changed.
+__attribute__((noinline)) static uint32_t tglHDALinkPowerUp(TGLHDASampler &h) {
+ if(!tglHDAMLOff||!h.hdaMap)return 0;
+ auto m=reinterpret_cast<volatile uint8_t *>(h.hdaMap->getVirtualAddress());
+ uint32_t changed=0;
+ for(unsigned l=0;l<4;l++) {
+  auto lcap=*reinterpret_cast<volatile uint32_t *>(m+tglHDAMLOff+0x40+0x40*l);
+  if(!lcap||lcap==0xffffffff)continue;
+  auto lctl=reinterpret_cast<volatile uint32_t *>(m+tglHDAMLOff+0x40+0x40*l+4);
+  if(*lctl&0x10000)continue;
+  *lctl=*lctl|0x10000;changed|=1u<<l;
+  for(unsigned i=0;i<200 && !(*lctl&0x800000);i++)IODelay(1000);
+ }
+ return changed;
+}
+__attribute__((noinline)) static void tglHDALinkRestore(TGLHDASampler &h,uint32_t changed) {
+ if(!changed||!tglHDAMLOff||!h.hdaMap)return;
+ auto m=reinterpret_cast<volatile uint8_t *>(h.hdaMap->getVirtualAddress());
+ for(unsigned l=0;l<4;l++)if(changed&(1u<<l)){
+  auto lctl=reinterpret_cast<volatile uint32_t *>(m+tglHDAMLOff+0x40+0x40*l+4);
+  *lctl=*lctl&~0x10000u;
+ }
+}
+
 __attribute__((noinline)) static void tglHDACRSTPulse(TGLHDASampler &h) {
  tglHDACRSTDone=true;
  auto m=reinterpret_cast<volatile uint8_t *>(h.hdaMap->getVirtualAddress());
@@ -19206,6 +19263,8 @@ __attribute__((noinline)) static void tglHDACRSTPulse(TGLHDASampler &h) {
  uint32_t rec[16] {};
  rec[0]=*gctl;rec[1]=*statests;
  const bool wake=tglHDACodecWakeArg;
+ uint32_t linkChanged=0;
+ if(tglHDALinkArg){tglHDALinkSnapshot(h,3,0);linkChanged=tglHDALinkPowerUp(h);tglHDALinkSnapshot(h,4,linkChanged);}
  uint16_t cg=0;
  if(wake) {
   rec[8]=*chick;
@@ -19228,7 +19287,8 @@ __attribute__((noinline)) static void tglHDACRSTPulse(TGLHDASampler &h) {
   *chick=rec[8];rec[11]=*chick;                   // restore original
   h.hda->configWrite16(0x48,cg);rec[14]=h.hda->configRead16(0x48);
  }
- rec[15]=wake;
+ if(tglHDALinkArg){tglHDALinkSnapshot(h,5,0);tglHDALinkRestore(h,linkChanged);tglHDALinkSnapshot(h,6,linkChanged);}
+ rec[15]=wake|(tglHDALinkArg<<1);
  IORegistryEntry::getRegistryRoot()->setProperty("TGLHDACRST",rec,sizeof(rec));
  SYSLOG("xe","TGLHDACRST wake %d | gctl %08x state %04x low %08x high %08x | STATESTS or %04x final %04x | chick %08x set %08x pulse-end %08x restored %08x | cgctl %04x off %04x restored %04x",
   wake,rec[0],rec[1],rec[2],rec[3],rec[4],rec[5],rec[8],rec[9],rec[10],rec[11],rec[12],rec[13],rec[14]);
@@ -19240,6 +19300,9 @@ static void tglHDASample(void *, void *) {
  const uint32_t ms=static_cast<uint32_t>((t-h.t0)/1000000);
  const bool fast=ms<=8000;
  if(fast)tglHDAFastPCH(h,ms);
+ static bool snapA,snapB;
+ if(!snapA && h.hdaMap){snapA=true;tglHDALinkSnapshot(h,0,ms);}
+ else if(!snapB && ms>=3000){snapB=true;tglHDALinkSnapshot(h,1,ms);}
  if(h.n==0 || ms-tglHDALastRowMs>=1000) {
   tglHDALastRowMs=ms;
   const uint32_t i=h.n;

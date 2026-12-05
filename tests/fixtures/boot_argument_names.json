@@ -153,6 +153,7 @@
   "-wex-no-edp": [],
   "-wex-skip-gputicks": [],
   "-wex-tgl-hdacodecwake": [],
+  "-wex-tgl-hdalink": [],
   "-wex-tgl-hdacrst": [],
   "-wex-tgl-hdawake": [],
   "-wex-tgl-s0-csb-resync": [],
