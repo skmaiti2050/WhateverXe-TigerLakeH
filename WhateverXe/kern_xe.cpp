@@ -19159,10 +19159,10 @@ __attribute__((noinline)) static void tglHDAReadPCH(TGLHDASampler &h,uint32_t *o
  out[2]=*reinterpret_cast<volatile uint32_t *>(m+0x08);
  out[3]=*reinterpret_cast<volatile uint32_t *>(m+0x0C);
 }
-// Fast HDA link events: 20 ms between 2 s and 20 s after init, logged on change
+// Fast HDA link events: ~2 ms from sampler start to 8 s after init, logged on change
 // (write pointers excluded from the change test; STATESTS bits OR-accumulated).
 struct TGLHDAEv {uint32_t ms,cmd,gctl,wakestate,intsts,corbwp_rirbwp,ctl;};
-static TGLHDAEv tglHDAEvs[256];
+static TGLHDAEv tglHDAEvs[1024];
 static uint32_t tglHDAEvCount;
 static TGLHDAEv tglHDAEvLast;
 __attribute__((noinline)) static void tglHDAFastPCH(TGLHDASampler &h,uint32_t ms) {
@@ -19181,7 +19181,7 @@ __attribute__((noinline)) static void tglHDAFastPCH(TGLHDASampler &h,uint32_t ms
  IORegistryEntry::getRegistryRoot()->setProperty("TGLHDAStatesOr",statOr,32);
  if(same)return;
  tglHDAEvLast=e;
- if(tglHDAEvCount<256)tglHDAEvs[tglHDAEvCount++]=e;
+ if(tglHDAEvCount<1024)tglHDAEvs[tglHDAEvCount++]=e;
  SYSLOG("xe","TGLHDAEV %u ms gctl %08x wake|state %08x intsts %08x corb/rirb wp %04x ctl(corb|rirb) %04x cmd %04x",e.ms,e.gctl,e.wakestate,e.intsts,e.corbwp_rirbwp,e.ctl,e.cmd);
  IORegistryEntry::getRegistryRoot()->setProperty("TGLHDAEv",tglHDAEvs,tglHDAEvCount*sizeof(TGLHDAEv));
 }
@@ -19190,7 +19190,7 @@ static void tglHDASample(void *, void *) {
  auto &h=tglHDASampler;
  uint64_t t;clock_get_uptime(&t);absolutetime_to_nanoseconds(t,&t);
  const uint32_t ms=static_cast<uint32_t>((t-h.t0)/1000000);
- const bool fast=ms>=2000 && ms<=20000;
+ const bool fast=ms<=8000;
  if(fast)tglHDAFastPCH(h,ms);
  if(h.n==0 || ms-tglHDALastRowMs>=1000) {
   tglHDALastRowMs=ms;
@@ -19207,7 +19207,7 @@ static void tglHDASample(void *, void *) {
   }
   IORegistryEntry::getRegistryRoot()->setProperty("TGLHDASamples",h.v,h.n*sizeof(h.v[0]));
  }
- if(h.n<TGLHDACount){uint64_t d;clock_interval_to_deadline(fast?20:200,kMillisecondScale,&d);thread_call_enter_delayed(h.call,d);}
+ if(h.n<TGLHDACount){uint64_t d;clock_interval_to_deadline(fast?2:200,kMillisecondScale,&d);thread_call_enter_delayed(h.call,d);}
 }
 __attribute__((noinline)) static void tglHDAStartSampler(void *controller) {
  auto &h=tglHDASampler;if(!controller||h.call)return;
