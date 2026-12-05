@@ -19159,7 +19159,8 @@ __attribute__((noinline)) static void tglHDAReadPCH(TGLHDASampler &h,uint32_t *o
  out[2]=*reinterpret_cast<volatile uint32_t *>(m+0x08);
  out[3]=*reinterpret_cast<volatile uint32_t *>(m+0x0C);
 }
-// Fast HDA link events: 20 ms between 12 s and 40 s after init, logged on change.
+// Fast HDA link events: 20 ms between 2 s and 20 s after init, logged on change
+// (write pointers excluded from the change test; STATESTS bits OR-accumulated).
 struct TGLHDAEv {uint32_t ms,cmd,gctl,wakestate,intsts,corbwp_rirbwp,ctl;};
 static TGLHDAEv tglHDAEvs[256];
 static uint32_t tglHDAEvCount;
@@ -19174,7 +19175,11 @@ __attribute__((noinline)) static void tglHDAFastPCH(TGLHDASampler &h,uint32_t ms
  e.intsts=*reinterpret_cast<volatile uint32_t *>(m+0x24);
  e.corbwp_rirbwp=(*reinterpret_cast<volatile uint16_t *>(m+0x48)&0xff)|((*reinterpret_cast<volatile uint16_t *>(m+0x58)&0xff)<<8);
  e.ctl=(*reinterpret_cast<volatile uint8_t *>(m+0x4C))|((*reinterpret_cast<volatile uint8_t *>(m+0x5C))<<8);
- if(tglHDAEvCount && !memcmp(&e.cmd,&tglHDAEvLast.cmd,sizeof(e)-4))return;
+ static uint32_t statOr;statOr|=e.wakestate>>16;
+ const bool same=tglHDAEvCount && e.cmd==tglHDAEvLast.cmd && e.gctl==tglHDAEvLast.gctl && e.wakestate==tglHDAEvLast.wakestate &&
+  e.intsts==tglHDAEvLast.intsts && e.ctl==tglHDAEvLast.ctl;
+ IORegistryEntry::getRegistryRoot()->setProperty("TGLHDAStatesOr",statOr,32);
+ if(same)return;
  tglHDAEvLast=e;
  if(tglHDAEvCount<256)tglHDAEvs[tglHDAEvCount++]=e;
  SYSLOG("xe","TGLHDAEV %u ms gctl %08x wake|state %08x intsts %08x corb/rirb wp %04x ctl(corb|rirb) %04x cmd %04x",e.ms,e.gctl,e.wakestate,e.intsts,e.corbwp_rirbwp,e.ctl,e.cmd);
@@ -19185,7 +19190,7 @@ static void tglHDASample(void *, void *) {
  auto &h=tglHDASampler;
  uint64_t t;clock_get_uptime(&t);absolutetime_to_nanoseconds(t,&t);
  const uint32_t ms=static_cast<uint32_t>((t-h.t0)/1000000);
- const bool fast=ms>=12000 && ms<=40000;
+ const bool fast=ms>=2000 && ms<=20000;
  if(fast)tglHDAFastPCH(h,ms);
  if(h.n==0 || ms-tglHDALastRowMs>=1000) {
   tglHDALastRowMs=ms;
