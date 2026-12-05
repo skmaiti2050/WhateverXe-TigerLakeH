@@ -19079,7 +19079,7 @@ static uint32_t tglHDAWakeDone;
 // 8086:43c8 at 0:31:3). Only reads. Controller and maps are retained.
 static const uint32_t tglHDARegs[] {0x65F10,0x65020,0x45400,0x45404,0x65000,0x65100,0x65200,0x65300,
  0x65010,0x65110,0x65210,0x65310,0x650B4,0x651B4,0x652B4,0x653B4,0x650C0,0x650D4,0x65900,0x48414};
-enum {TGLHDANRegs=sizeof(tglHDARegs)/sizeof(tglHDARegs[0]),TGLHDASlots=1+TGLHDANRegs+4,TGLHDACount=60};
+enum {TGLHDANRegs=sizeof(tglHDARegs)/sizeof(tglHDARegs[0]),TGLHDASlots=1+TGLHDANRegs+4,TGLHDACount=120};
 struct TGLHDASampler {
  volatile uint8_t *base {}; uint32_t length {}; IOService *controller {}; IOMemoryMap *map {};
  IOPCIDevice *hda {}; IOMemoryMap *hdaMap {};
@@ -19087,6 +19087,32 @@ struct TGLHDASampler {
  uint32_t v[TGLHDACount][TGLHDASlots] {};
 };
 static TGLHDASampler tglHDASampler;
+// Read-only snapshots of donor AppleIntelFramebuffer audio-gating fields
+// (offsets verified against AppleIntelTGLGraphicsFramebuffer 16.0.0).
+struct TGLHDAFBSnap {uint32_t ms,port,f1e0,f1e2,hdmi,f428a,aud424c,idx,rec225;};
+static TGLHDAFBSnap tglHDAFBSnaps[64];
+static uint32_t tglHDAFBCount;
+static TGLHDAFBSnap tglHDAFBLast[8];
+__attribute__((noinline)) static void tglHDASnapFB(uint32_t ms) {
+ auto match=IOService::serviceMatching("AppleIntelFramebuffer");if(!match)return;
+ auto it=IOService::getMatchingServices(match);match->release();if(!it)return;
+ while(auto o=it->getNextObject()) {
+  auto b=reinterpret_cast<uint8_t *>(o);
+  TGLHDAFBSnap n {};n.ms=ms;
+  n.port=*reinterpret_cast<uint32_t *>(b+0x1dc);
+  if(n.port>=8)continue;
+  n.f1e0=b[0x1e0];n.f1e2=b[0x1e2];n.hdmi=b[0x4289];n.f428a=b[0x428a];n.aud424c=b[0x424c];
+  n.idx=*reinterpret_cast<uint32_t *>(b+0x3fd8);
+  n.rec225=n.idx<16?*reinterpret_cast<uint32_t *>(b+0x225+n.idx*0x3dc):0xFFFFFFFF;
+  auto &l=tglHDAFBLast[n.port];
+  if(tglHDAFBCount && !memcmp(&l.port,&n.port,sizeof(n)-sizeof(uint32_t)) && l.ms)continue;
+  if(tglHDAFBCount<64){tglHDAFBSnaps[tglHDAFBCount++]=n;}
+  l=n;
+  SYSLOG("xe","TGLHDAFB %u ms port %u online %u notEDP %u hdmi %u sig428a %u aud424c %u idx %x rec225 %x",n.ms,n.port,n.f1e0,n.f1e2,n.hdmi,n.f428a,n.aud424c,n.idx,n.rec225);
+ }
+ it->release();
+ IORegistryEntry::getRegistryRoot()->setProperty("TGLHDAFB",tglHDAFBSnaps,tglHDAFBCount*sizeof(TGLHDAFBSnap));
+}
 __attribute__((noinline)) static void tglHDAFindDevice(TGLHDASampler &h) {
  if(h.hda)return;
  auto match=IOService::serviceMatching("IOPCIDevice");if(!match)return;
@@ -19115,6 +19141,7 @@ static void tglHDASample(void *, void *) {
  auto row=h.v[i];row[0]=static_cast<uint32_t>((t-h.t0)/1000000);
  for(unsigned r=0;r<TGLHDANRegs;r++)row[1+r]=*reinterpret_cast<volatile uint32_t *>(h.base+tglHDARegs[r]);
  tglHDAReadPCH(h,row+1+TGLHDANRegs);
+ tglHDASnapFB(row[0]);
  h.n=i+1;
  if(i==0 || memcmp(row+1,h.v[i-1]+1,(TGLHDASlots-1)*sizeof(uint32_t))) {
   SYSLOG("xe","TGLHDASAMPLE %u ms %u 65F10 %08x vid %08x ctl %08x %08x cfgA %08x cfgB %08x eld %08x hdmiw %08x | pch cmd %08x gcap %08x gctl %08x wake|state %08x",
