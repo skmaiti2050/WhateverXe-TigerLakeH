@@ -19159,20 +19159,50 @@ __attribute__((noinline)) static void tglHDAReadPCH(TGLHDASampler &h,uint32_t *o
  out[2]=*reinterpret_cast<volatile uint32_t *>(m+0x08);
  out[3]=*reinterpret_cast<volatile uint32_t *>(m+0x0C);
 }
+// Fast HDA link events: 20 ms between 12 s and 40 s after init, logged on change.
+struct TGLHDAEv {uint32_t ms,cmd,gctl,wakestate,intsts,corbwp_rirbwp,ctl;};
+static TGLHDAEv tglHDAEvs[256];
+static uint32_t tglHDAEvCount;
+static TGLHDAEv tglHDAEvLast;
+__attribute__((noinline)) static void tglHDAFastPCH(TGLHDASampler &h,uint32_t ms) {
+ if(!h.hda||!h.hdaMap||h.hdaMap->getLength()<0x60)return;
+ const uint16_t cmd=h.hda->configRead16(4);if(!(cmd&2))return;
+ auto m=reinterpret_cast<volatile uint8_t *>(h.hdaMap->getVirtualAddress());
+ TGLHDAEv e {};e.ms=ms;e.cmd=cmd;
+ e.gctl=*reinterpret_cast<volatile uint32_t *>(m+0x08);
+ e.wakestate=*reinterpret_cast<volatile uint32_t *>(m+0x0C);
+ e.intsts=*reinterpret_cast<volatile uint32_t *>(m+0x24);
+ e.corbwp_rirbwp=(*reinterpret_cast<volatile uint16_t *>(m+0x48)&0xff)|((*reinterpret_cast<volatile uint16_t *>(m+0x58)&0xff)<<8);
+ e.ctl=(*reinterpret_cast<volatile uint8_t *>(m+0x4C))|((*reinterpret_cast<volatile uint8_t *>(m+0x5C))<<8);
+ if(tglHDAEvCount && !memcmp(&e.cmd,&tglHDAEvLast.cmd,sizeof(e)-4))return;
+ tglHDAEvLast=e;
+ if(tglHDAEvCount<256)tglHDAEvs[tglHDAEvCount++]=e;
+ SYSLOG("xe","TGLHDAEV %u ms gctl %08x wake|state %08x intsts %08x corb/rirb wp %04x ctl(corb|rirb) %04x cmd %04x",e.ms,e.gctl,e.wakestate,e.intsts,e.corbwp_rirbwp,e.ctl,e.cmd);
+ IORegistryEntry::getRegistryRoot()->setProperty("TGLHDAEv",tglHDAEvs,tglHDAEvCount*sizeof(TGLHDAEv));
+}
+static uint32_t tglHDALastRowMs;
 static void tglHDASample(void *, void *) {
- auto &h=tglHDASampler;const uint32_t i=h.n;if(i>=TGLHDACount)return;
+ auto &h=tglHDASampler;
  uint64_t t;clock_get_uptime(&t);absolutetime_to_nanoseconds(t,&t);
- auto row=h.v[i];row[0]=static_cast<uint32_t>((t-h.t0)/1000000);
- for(unsigned r=0;r<TGLHDANRegs;r++)row[1+r]=*reinterpret_cast<volatile uint32_t *>(h.base+tglHDARegs[r]);
- tglHDAReadPCH(h,row+1+TGLHDANRegs);
- tglHDASnapFB(row[0]);
- h.n=i+1;
- if(i==0 || memcmp(row+1,h.v[i-1]+1,(TGLHDASlots-1)*sizeof(uint32_t))) {
-  SYSLOG("xe","TGLHDASAMPLE %u ms %u 65F10 %08x vid %08x ctl %08x %08x cfgA %08x cfgB %08x eld %08x hdmiw %08x | pch cmd %08x gcap %08x gctl %08x wake|state %08x",
-   i,row[0],row[1],row[2],row[3],row[4],row[5],row[6],row[17],row[18],row[21],row[22],row[23],row[24]);
+ const uint32_t ms=static_cast<uint32_t>((t-h.t0)/1000000);
+ const bool fast=ms>=12000 && ms<=40000;
+ if(fast)tglHDAFastPCH(h,ms);
+ if(h.n==0 || ms-tglHDALastRowMs>=1000) {
+  tglHDALastRowMs=ms;
+  const uint32_t i=h.n;
+  if(i>=TGLHDACount)return;
+  auto row=h.v[i];row[0]=ms;
+  for(unsigned r=0;r<TGLHDANRegs;r++)row[1+r]=*reinterpret_cast<volatile uint32_t *>(h.base+tglHDARegs[r]);
+  tglHDAReadPCH(h,row+1+TGLHDANRegs);
+  tglHDASnapFB(row[0]);
+  h.n=i+1;
+  if(i==0 || memcmp(row+1,h.v[i-1]+1,(TGLHDASlots-1)*sizeof(uint32_t))) {
+   SYSLOG("xe","TGLHDASAMPLE %u ms %u 65F10 %08x vid %08x ctl %08x %08x cfgA %08x cfgB %08x eld %08x hdmiw %08x | pch cmd %08x gcap %08x gctl %08x wake|state %08x",
+    i,row[0],row[1],row[2],row[3],row[4],row[5],row[6],row[17],row[18],row[21],row[22],row[23],row[24]);
+  }
+  IORegistryEntry::getRegistryRoot()->setProperty("TGLHDASamples",h.v,h.n*sizeof(h.v[0]));
  }
- IORegistryEntry::getRegistryRoot()->setProperty("TGLHDASamples",h.v,h.n*sizeof(h.v[0]));
- if(h.n<TGLHDACount){uint64_t d;clock_interval_to_deadline(1000,kMillisecondScale,&d);thread_call_enter_delayed(h.call,d);}
+ if(h.n<TGLHDACount){uint64_t d;clock_interval_to_deadline(fast?20:200,kMillisecondScale,&d);thread_call_enter_delayed(h.call,d);}
 }
 __attribute__((noinline)) static void tglHDAStartSampler(void *controller) {
  auto &h=tglHDASampler;if(!controller||h.call)return;
