@@ -152,6 +152,7 @@
   "-wex-dsi-power-test": [],
   "-wex-no-edp": [],
   "-wex-skip-gputicks": [],
+  "-wex-tgl-hdacodecwake": [],
   "-wex-tgl-hdacrst": [],
   "-wex-tgl-hdawake": [],
   "-wex-tgl-s0-csb-resync": [],

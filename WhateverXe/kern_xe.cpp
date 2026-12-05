@@ -23,6 +23,7 @@
 #include <Headers/kern_disasm.hpp>
 #include <Headers/kern_crypto.hpp>
 #include "kern_alderlake_n.hpp"
+static bool tglHDACodecWakeArg; // -wex-tgl-hdacodecwake: wrap the CRST pulse in AUD_CHICKENBIT bit15 + CGCTL bit6 clear
 static bool tglHDACRSTArg; // -wex-tgl-hdacrst: one-shot HDA controller CRST pulse
 static mach_vm_address_t tglHDASetAudioProps; // donor AppleIntelFramebuffer::setAudioProperties (-wex-tgl-hdawake)
 #include "kern_xelp_device.hpp"
@@ -4819,6 +4820,7 @@ void XE::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 	tglHDAWake=checkKernelArgument("-wex-tgl-hdawake");
 	tglHDACRST=checkKernelArgument("-wex-tgl-hdacrst");
 	tglHDACRSTArg=tglHDACRST;
+	tglHDACodecWakeArg=checkKernelArgument("-wex-tgl-hdacodecwake");
 	IORegistryEntry::getRegistryRoot()->setProperty("WhateverXeSkipGPUTicks",tglSkipGPUTicks);
     // ADLP_LOAD_ONLY_KERNEL: do not enter TGL MMIO/FIA, bootstrap or VM setup.
     const auto physicalEntry=XELP::deviceEntry(xeProfile.identity);
@@ -19200,8 +19202,18 @@ __attribute__((noinline)) static void tglHDACRSTPulse(TGLHDASampler &h) {
  auto m=reinterpret_cast<volatile uint8_t *>(h.hdaMap->getVirtualAddress());
  auto gctl=reinterpret_cast<volatile uint32_t *>(m+0x08);
  auto statests=reinterpret_cast<volatile uint16_t *>(m+0x0E);
- uint32_t rec[8] {};
+ auto chick=reinterpret_cast<volatile uint32_t *>(h.base+0x65F10); // AUD_CHICKENBIT, bit15 = codec wake override
+ uint32_t rec[16] {};
  rec[0]=*gctl;rec[1]=*statests;
+ const bool wake=tglHDACodecWakeArg;
+ uint16_t cg=0;
+ if(wake) {
+  rec[8]=*chick;
+  *chick=rec[8]|0x8000u;rec[9]=*chick;          // verify writable
+  cg=h.hda->configRead16(0x48);rec[12]=cg;
+  h.hda->configWrite16(0x48,cg&~0x40u);rec[13]=h.hda->configRead16(0x48); // CGCTL.MISCBDCGE off
+  IODelay(1000);
+ }
  *gctl=*gctl&~1u;
  unsigned i;for(i=0;i<200 && (*gctl&1);i++)IODelay(10);
  rec[2]=*gctl;IODelay(200);
@@ -19211,9 +19223,15 @@ __attribute__((noinline)) static void tglHDACRSTPulse(TGLHDASampler &h) {
  uint32_t orBits=0;
  for(i=0;i<500;i++){orBits|=*statests;IODelay(200);} // 100 ms
  rec[4]=orBits;rec[5]=*statests;rec[6]=*gctl;rec[7]=*reinterpret_cast<volatile uint32_t *>(m+0x24);
+ if(wake) {
+  rec[10]=*chick;                                 // still set after pulse?
+  *chick=rec[8];rec[11]=*chick;                   // restore original
+  h.hda->configWrite16(0x48,cg);rec[14]=h.hda->configRead16(0x48);
+ }
+ rec[15]=wake;
  IORegistryEntry::getRegistryRoot()->setProperty("TGLHDACRST",rec,sizeof(rec));
- SYSLOG("xe","TGLHDACRST before gctl %08x state %04x | gctl low %08x high %08x | STATESTS or %04x final %04x gctl %08x intsts %08x",
-  rec[0],rec[1],rec[2],rec[3],rec[4],rec[5],rec[6],rec[7]);
+ SYSLOG("xe","TGLHDACRST wake %d | gctl %08x state %04x low %08x high %08x | STATESTS or %04x final %04x | chick %08x set %08x pulse-end %08x restored %08x | cgctl %04x off %04x restored %04x",
+  wake,rec[0],rec[1],rec[2],rec[3],rec[4],rec[5],rec[8],rec[9],rec[10],rec[11],rec[12],rec[13],rec[14]);
 }
 static uint32_t tglHDALastRowMs;
 static void tglHDASample(void *, void *) {
