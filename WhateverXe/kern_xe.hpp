@@ -725,6 +725,8 @@ private:
  TGLTCNativeFunctions tglTCNativeFunctions;
  static void tglRecordNativeModeBinding(void *port,uint32_t ddi,uint32_t requested);
  static void wrapTGLPowerInit(void *power,void *controller);
+ static void wrapTGLHDAWakeInit(void *power,void *controller);
+ mach_vm_address_t orgTGLHDAWakeInit {};
 	static uint32_t wrapTGLMailboxRead(void *controller, uint32_t command);
 	static uint32_t wrapTGLMailboxReadData(void *controller, uint32_t command, uint32_t data);
 	static void wrapTGLMailboxWrite(void *controller, uint32_t command, uint32_t data, bool microWait);

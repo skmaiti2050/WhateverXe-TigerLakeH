@@ -14652,6 +14652,19 @@ bool XE::processKextFull(KernelPatcher &patcher, size_t index, mach_vm_address_t
     IORegistryEntry::getRegistryRoot()->setProperty("TGLTCNativeABIReady",f.complete());
     patcher.clearError();
    }
+   if(tglHDAWake && !checkKernelArgument("-wex-tc-bootstrap")) {
+    // Standalone init route for the PG3 experiment (the bootstrap route below
+    // is only installed with -wex-tc-bootstrap). Same exact-offset guards.
+    static const uint8_t hdaInitBytes[] {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x53,0x48,0x83,0xec,0x18,0x48,0xff,0x05,0xe8,0x76,0x08,0x00};
+    const auto init=patcher.solveSymbol<mach_vm_address_t>(index,"__ZN19AppleIntelPowerWell4initEP31AppleIntelFramebufferController",address,size);
+    const bool known=size>0x5BEF4 && init==address+0x59F88 && tglEnablePG==address+0x5BEDC &&
+     !memcmp(reinterpret_cast<void *>(init),hdaInitBytes,sizeof(hdaInitBytes));
+    patcher.clearError();
+    KernelPatcher::RouteRequest route("__ZN19AppleIntelPowerWell4initEP31AppleIntelFramebufferController",wrapTGLHDAWakeInit,orgTGLHDAWakeInit);
+    const bool routed=known && patcher.routeMultiple(index,&route,1,address,size);
+    IORegistryEntry::getRegistryRoot()->setProperty("TGLHDAWakeRouted",routed);
+    patcher.clearError();
+   }
    if(checkKernelArgument("-wex-tc-bootstrap")) {
     const uint8_t initBytes[] {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x53,0x48,0x83,0xec,0x18,0x48,0xff,0x05,0xe8,0x76,0x08,0x00},getBytes[] {0x55,0x48,0x89,0xe5,0x53,0x50,0x48,0x89,0xfb,0x48,0xff,0x05,0xac,0x5e,0x08,0x00,0x85,0xf6,0x74,0x18,0xb8,0x01,0x00,0x00},putBytes[] {0x55,0x48,0x89,0xe5,0x53,0x50,0x48,0x89,0xfb,0x48,0xff,0x05,0x5a,0x67,0x08,0x00,0x85,0xf6,0x74,0x23,0xb8,0x01,0x00,0x00};
     const auto init=patcher.solveSymbol<mach_vm_address_t>(index,"__ZN19AppleIntelPowerWell4initEP31AppleIntelFramebufferController",address,size);
@@ -19081,6 +19094,12 @@ __attribute__((noinline)) static void tglHDAWakeExperiment(mach_vm_address_t ena
  SYSLOG("xe","TGLHDAWAKE PG3 ref taken refs before %u %u %u %u after %u %u %u %u ctl %08x %08x -> %08x %08x mmio %d",
   rec[0],rec[1],rec[2],rec[3],rec[10],rec[11],rec[12],rec[13],rec[8],rec[9],ctl[0],ctl[1],mmio);
 }
+void XE::wrapTGLHDAWakeInit(void *power,void *controller) {
+ auto self=callbackXE;
+ FunctionCast(wrapTGLHDAWakeInit,self->orgTGLHDAWakeInit)(power,controller);
+ tglHDAWakeExperiment(self->tglEnablePG,power,controller);
+}
+
 void XE::wrapTGLPowerInit(void *power,void *controller) {
  auto self=callbackXE;
  FunctionCast(wrapTGLPowerInit,self->orgTGLPowerInit)(power,controller);
