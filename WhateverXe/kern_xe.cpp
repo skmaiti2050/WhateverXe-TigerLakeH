@@ -23,6 +23,7 @@
 #include <Headers/kern_disasm.hpp>
 #include <Headers/kern_crypto.hpp>
 #include "kern_alderlake_n.hpp"
+static mach_vm_address_t tglHDASetAudioProps; // donor AppleIntelFramebuffer::setAudioProperties (-wex-tgl-hdawake)
 #include "kern_xelp_device.hpp"
 #include "kern_xelp_memory_layout.hpp"
 #include "kern_xelp_forcewake_irq.hpp"
@@ -14663,6 +14664,13 @@ bool XE::processKextFull(KernelPatcher &patcher, size_t index, mach_vm_address_t
     KernelPatcher::RouteRequest route("__ZN19AppleIntelPowerWell4initEP31AppleIntelFramebufferController",wrapTGLHDAWakeInit,orgTGLHDAWakeInit);
     const bool routed=known && patcher.routeMultiple(index,&route,1,address,size);
     IORegistryEntry::getRegistryRoot()->setProperty("TGLHDAWakeRouted",routed);
+    {
+     static const uint8_t audEntry[] {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x18};
+     const auto fn=patcher.solveSymbol<mach_vm_address_t>(index,"__ZN21AppleIntelFramebuffer18setAudioPropertiesEv",address,size);
+     patcher.clearError();
+     if(size>0x2EE60 && fn==address+0x2EE44 && !memcmp(reinterpret_cast<void *>(fn),audEntry,sizeof(audEntry)))tglHDASetAudioProps=fn;
+     IORegistryEntry::getRegistryRoot()->setProperty("TGLHDAKickReady",tglHDASetAudioProps!=0);
+    }
     patcher.clearError();
    }
    if(checkKernelArgument("-wex-tc-bootstrap")) {
@@ -19092,6 +19100,7 @@ static TGLHDASampler tglHDASampler;
 struct TGLHDAFBSnap {uint32_t ms,port,f1e0,f1e2,hdmi,f428a,aud424c,idx,rec225;};
 static TGLHDAFBSnap tglHDAFBSnaps[64];
 static uint32_t tglHDAFBCount;
+static bool tglHDAKicked[8];
 static TGLHDAFBSnap tglHDAFBLast[8];
 __attribute__((noinline)) static void tglHDASnapFB(uint32_t ms) {
  auto match=IOService::serviceMatching("AppleIntelFramebuffer");if(!match)return;
@@ -19108,6 +19117,21 @@ __attribute__((noinline)) static void tglHDASnapFB(uint32_t ms) {
   if(tglHDAFBCount && !memcmp(&l.port,&n.port,sizeof(n)-sizeof(uint32_t)) && l.ms)continue;
   if(tglHDAFBCount<64){tglHDAFBSnaps[tglHDAFBCount++]=n;}
   l=n;
+  if(!n.aud424c)tglHDAKicked[n.port]=false;
+  else if(tglHDASetAudioProps && !tglHDAKicked[n.port]) {
+   // Donor computes audio-codec-info before setupDisplayResources raises the
+   // 0x424c gate on external HDMI; recompute once now that the gate is set.
+   auto svc=OSDynamicCast(IOService,o);
+   auto cur=svc?OSDynamicCast(OSData,svc->getProperty("audio-codec-info")):nullptr;
+   uint32_t before=cur&&cur->getLength()>=4?*static_cast<const uint32_t *>(cur->getBytesNoCopy()):0xFFFFFFFF;
+   if(svc && before==0) {
+    tglHDAKicked[n.port]=true;
+    const auto rc=reinterpret_cast<uint32_t (*)(void *)>(tglHDASetAudioProps)(svc);
+    cur=OSDynamicCast(OSData,svc->getProperty("audio-codec-info"));
+    const uint32_t after=cur&&cur->getLength()>=4?*static_cast<const uint32_t *>(cur->getBytesNoCopy()):0xFFFFFFFF;
+    SYSLOG("xe","TGLHDAKICK port %u setAudioProperties rc %x audio-codec-info %08x -> %08x",n.port,rc,before,after);
+   }
+  }
   SYSLOG("xe","TGLHDAFB %u ms port %u online %u notEDP %u hdmi %u sig428a %u aud424c %u idx %x rec225 %x",n.ms,n.port,n.f1e0,n.f1e2,n.hdmi,n.f428a,n.aud424c,n.idx,n.rec225);
  }
  it->release();
