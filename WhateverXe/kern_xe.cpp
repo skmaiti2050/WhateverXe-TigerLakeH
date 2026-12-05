@@ -19,6 +19,7 @@
 #include "kern_xelp_os.hpp"
 #include "kern_xelp_call_target.hpp"
 #include "kern_tgl_vdenc.hpp"
+#include "kern_tgl_hang_wake_fix.hpp"
 #include "kern_xelp_native_placement.hpp"
 #include <Headers/kern_disasm.hpp>
 #include <Headers/kern_crypto.hpp>
@@ -12199,6 +12200,29 @@ void *XE::wrapBootResourceInit(void *pipe,uint32_t index,void *resource) {
     return result;
 }
 
+static bool installTGLHangWakeFix(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
+    // Redirect IntelAccelerator::gatherKeyRingData(IGHwCsType) case 1 (CCS0)
+    // from the shared tail at 0x2E3D1 — which falls through to SafeForceWake(false, 4)
+    // without acquiring domain 4, underflowing accel+0x1298 from 0 to -1 and locking
+    // GT ForceWake ON (0% RC6) after any GPU reset — to the clean epilogue at 0x2E438,
+    // matching case 4 (VCS2).
+    if (!TGLHangWakeFix::verifyJumpTableInvariants() ||
+        size < TGLHangWakeFix::JumpTableOffset + TGLHangWakeFix::JumpTableBytes)
+        return false;
+    const auto fn = patcher.solveSymbol<mach_vm_address_t>(index, "__ZN16IntelAccelerator17gatherKeyRingDataE10IGHwCsType", address, size);
+    patcher.clearError();
+    if (fn != address + TGLHangWakeFix::GatherKeyRingDataOffset ||
+        !TGLHangWakeFix::matchesDonorBytes(reinterpret_cast<const uint8_t *>(address), size))
+        return false;
+    auto *jt = reinterpret_cast<uint8_t *>(address + TGLHangWakeFix::JumpTableOffset);
+    patcher.routeBlock(reinterpret_cast<mach_vm_address_t>(jt),
+        const_cast<uint8_t *>(TGLHangWakeFix::Replace), TGLHangWakeFix::JumpTableBytes);
+    const bool ok = patcher.getError() == KernelPatcher::Error::NoError &&
+        !memcmp(jt, TGLHangWakeFix::Replace, TGLHangWakeFix::JumpTableBytes);
+    patcher.clearError();
+    return ok;
+}
+
 static bool installTGLHeapDepthResolve(KernelPatcher &patcher, KernelPatcher::KextInfo *graphics, size_t index, mach_vm_address_t address, size_t size) {
     // ResourceInfoEntry owns the selected texture's Hi-Z offset, including
     // heap suballocations. Keep the native dirty tests, replay and resolver.
@@ -13391,6 +13415,8 @@ bool XE::processTGLAccelerator(KernelPatcher &patcher, size_t index, mach_vm_add
              IORegistryEntry::getRegistryRoot()->setProperty("TGLHangPreStopReady",ok);
              IORegistryEntry::getRegistryRoot()->setProperty("TGLSubmitHistoryReady",ok && tglSameTailEnabled);
             }
+            const bool hangWakeOK=installTGLHangWakeFix(patcher,index,address,size);
+            IORegistryEntry::getRegistryRoot()->setProperty("TGLHangWakeFixReady",hangWakeOK);
 
 			// r123: the TGL caller loops reset -> extra stamp -> one-second wait
 			// while IOAccel holds its recovery locks. A stopped consumer fills its

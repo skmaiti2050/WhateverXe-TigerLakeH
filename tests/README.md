@@ -458,3 +458,15 @@ is not a full kernel startup replay.
 **eDP first-AUX PPS/HPD snapshot (experimental):** `tgl_edp_panel_observer.py` compiles production code under ASan/UBSan. It verifies that the six latest native panel register read/write receipts are frozen at the first AUX SEND (including native-clamped Wake requests greater than 2), with explicit missing-value semantics and foreign-manager rejection. The continuous PPS first/last event rings are retired. Native AUX/DATA1 chronology and Custom AUX passive receipts remain. Readback is not an electrical ACK; CPU fixtures do not validate the physical panel.
 
 **Retired ComboClock stage trace:** The standalone reason/stage recorder and its structural-only test were removed after 2026-11-19 real traces showed native `enableClocks()` entered and returned, disproving early guard rejection as that AUX-timeout cause. Clock target/begin, PLL ownership and native enable/disable now use the upstream 0.8.4 implementation unchanged. Existing `xelp_combo_clock_guard`, `tgl_clock_order`, `adls_clock_runtime` and `tgl_transition_live` protect underlying behavior. Retired source and tests remain in Git history; raw traces remain in the research archive. This does not establish PHY or clock electrical readiness.
+
+`tgl_hang_wake_fix` verifies the `TGLHangWakeFix` jump-table invariants and
+synthetic donor byte matching/rejection for `IntelAccelerator::gatherKeyRingData`
+(redirecting case 1 `CCS0` from the shared tail at `0x2E3D1` — which invokes
+`SafeForceWake(false, 4)` without a matching acquire and underflows the domain-4
+refcount — to the clean epilogue at `0x2E438`, matching case 4 `VCS2`). With
+`--accelerator`, `tgl_hang_wake_fix_native` verifies the exact pinned
+`AppleIntelTGLGraphics` bytes and executes the real donor `gatherKeyRingData(1)`
+in CPU RAM with a stubbed `SafeForceWake(bool, uint32_t)`, proving the unbalanced
+`SafeForceWake(false, 4)` call disappears after patching while `VCS2` remains
+unchanged. No GPU reset, kernel write protection or RC6 residency is measured in
+these CPU tests.
