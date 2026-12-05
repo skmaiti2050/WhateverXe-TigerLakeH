@@ -19072,26 +19072,56 @@ struct TGLBootReadoutIO {
 // audio-capable well stays up for AppleHDA. No raw register writes. Refcounts
 // (donor +0x20..+0x34) and PWR_WELL_CTL are recorded before/after.
 static uint32_t tglHDAWakeDone;
-// Read-only audio register sampler for -wex-tgl-hdawake. Samples 0x65F10,
-// AUD_VID_DID (0x65020) and PWR_WELL_CTL1/2 once a second for 40 s starting at
-// PowerWell init, so the state around AppleHDA's first reset is visible.
-// Only MMIO reads; controller and map are retained for the sampler lifetime.
+// Read-only audio sampler for -wex-tgl-hdawake. Once a second for 60 s from
+// PowerWell init it records display-side audio state (AUD_CONFIG/MISC/CNTL_ST
+// A-D, ELD valid, HDMIW status, freq, pin buf, 0x65F10, VID_DID, PWR_WELL_CTL)
+// and PCH HDA controller state (PCI command, GCAP, GCTL, WAKEEN|STATESTS from
+// 8086:43c8 at 0:31:3). Only reads. Controller and maps are retained.
+static const uint32_t tglHDARegs[] {0x65F10,0x65020,0x45400,0x45404,0x65000,0x65100,0x65200,0x65300,
+ 0x65010,0x65110,0x65210,0x65310,0x650B4,0x651B4,0x652B4,0x653B4,0x650C0,0x650D4,0x65900,0x48414};
+enum {TGLHDANRegs=sizeof(tglHDARegs)/sizeof(tglHDARegs[0]),TGLHDASlots=1+TGLHDANRegs+4,TGLHDACount=60};
 struct TGLHDASampler {
  volatile uint8_t *base {}; uint32_t length {}; IOService *controller {}; IOMemoryMap *map {};
+ IOPCIDevice *hda {}; IOMemoryMap *hdaMap {};
  thread_call_t call {}; uint32_t n {}; uint64_t t0 {};
- uint32_t v[40][5] {};
+ uint32_t v[TGLHDACount][TGLHDASlots] {};
 };
 static TGLHDASampler tglHDASampler;
+__attribute__((noinline)) static void tglHDAFindDevice(TGLHDASampler &h) {
+ if(h.hda)return;
+ auto match=IOService::serviceMatching("IOPCIDevice");if(!match)return;
+ auto it=IOService::getMatchingServices(match);match->release();if(!it)return;
+ while(auto o=it->getNextObject()) {
+  auto d=OSDynamicCast(IOPCIDevice,o);
+  if(d && d->configRead16(0)==0x8086 && d->configRead16(2)==0x43c8){d->retain();h.hda=d;break;}
+ }
+ it->release();
+}
+__attribute__((noinline)) static void tglHDAReadPCH(TGLHDASampler &h,uint32_t *out) {
+ out[0]=out[1]=out[2]=out[3]=0xDEADBEEF;
+ tglHDAFindDevice(h);if(!h.hda)return;
+ const uint16_t cmd=h.hda->configRead16(4);out[0]=cmd;
+ if(!(cmd&2))return; // memory space not enabled yet
+ if(!h.hdaMap){h.hdaMap=h.hda->mapDeviceMemoryWithIndex(0);if(!h.hdaMap)return;}
+ if(h.hdaMap->getLength()<0x10)return;
+ auto m=reinterpret_cast<volatile uint8_t *>(h.hdaMap->getVirtualAddress());
+ out[1]=*reinterpret_cast<volatile uint16_t *>(m+0x00);
+ out[2]=*reinterpret_cast<volatile uint32_t *>(m+0x08);
+ out[3]=*reinterpret_cast<volatile uint32_t *>(m+0x0C);
+}
 static void tglHDASample(void *, void *) {
- auto &h=tglHDASampler;const uint32_t i=h.n;if(i>=40)return;
+ auto &h=tglHDASampler;const uint32_t i=h.n;if(i>=TGLHDACount)return;
  uint64_t t;clock_get_uptime(&t);absolutetime_to_nanoseconds(t,&t);
- auto rd=[&](uint32_t r){return *reinterpret_cast<volatile uint32_t *>(h.base+r);};
- h.v[i][0]=static_cast<uint32_t>((t-h.t0)/1000000);
- h.v[i][1]=rd(0x65F10);h.v[i][2]=rd(0x65020);h.v[i][3]=rd(0x45400);h.v[i][4]=rd(0x45404);
+ auto row=h.v[i];row[0]=static_cast<uint32_t>((t-h.t0)/1000000);
+ for(unsigned r=0;r<TGLHDANRegs;r++)row[1+r]=*reinterpret_cast<volatile uint32_t *>(h.base+tglHDARegs[r]);
+ tglHDAReadPCH(h,row+1+TGLHDANRegs);
  h.n=i+1;
- SYSLOG("xe","TGLHDASAMPLE %u ms %u 65F10 %08x 65020 %08x ctl %08x %08x",i,h.v[i][0],h.v[i][1],h.v[i][2],h.v[i][3],h.v[i][4]);
+ if(i==0 || memcmp(row+1,h.v[i-1]+1,(TGLHDASlots-1)*sizeof(uint32_t))) {
+  SYSLOG("xe","TGLHDASAMPLE %u ms %u 65F10 %08x vid %08x ctl %08x %08x cfgA %08x cfgB %08x eld %08x hdmiw %08x | pch cmd %08x gcap %08x gctl %08x wake|state %08x",
+   i,row[0],row[1],row[2],row[3],row[4],row[5],row[6],row[17],row[18],row[21],row[22],row[23],row[24]);
+ }
  IORegistryEntry::getRegistryRoot()->setProperty("TGLHDASamples",h.v,h.n*sizeof(h.v[0]));
- if(h.n<40){uint64_t d;clock_interval_to_deadline(1000,kMillisecondScale,&d);thread_call_enter_delayed(h.call,d);}
+ if(h.n<TGLHDACount){uint64_t d;clock_interval_to_deadline(1000,kMillisecondScale,&d);thread_call_enter_delayed(h.call,d);}
 }
 __attribute__((noinline)) static void tglHDAStartSampler(void *controller) {
  auto &h=tglHDASampler;if(!controller||h.call)return;
@@ -19106,7 +19136,7 @@ __attribute__((noinline)) static void tglHDAStartSampler(void *controller) {
  h.controller->retain();h.map->retain();
  uint64_t t;clock_get_uptime(&t);absolutetime_to_nanoseconds(t,&h.t0);
  h.call=thread_call_allocate(tglHDASample,nullptr);if(!h.call)return;
- tglHDASample(nullptr,nullptr);
+ {uint64_t d;clock_interval_to_deadline(200,kMillisecondScale,&d);thread_call_enter_delayed(h.call,d);} // first sample off the init path
 }
 __attribute__((noinline)) static void tglHDAWakeExperiment(mach_vm_address_t enablePG,void *power,void *controller) {
  if(!power || !enablePG)return;
