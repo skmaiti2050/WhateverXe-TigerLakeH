@@ -25,6 +25,7 @@
 #include "kern_alderlake_n.hpp"
 static bool tglHDALinkArg; // -wex-tgl-hdalink: set LCTL.SPA on HDA multi-links around the CRST pulse
 static bool tglHDACodecWakeArg; // -wex-tgl-hdacodecwake: wrap the CRST pulse in AUD_CHICKENBIT bit15 + CGCTL bit6 clear
+static bool tglHDATcselArg; // -wex-tgl-hdatcsel: TCSEL=7 (kept) + wake override held across AppleHDA's own first reset
 static bool tglHDAVCArg; // -wex-tgl-hdavc: Apple setupIntelHostInterface VC1/TC7 (ECAM 0x120 |= 0x80000080, TCSEL=7) around the CRST pulse
 static bool tglHDACRSTArg; // -wex-tgl-hdacrst: one-shot HDA controller CRST pulse
 static mach_vm_address_t tglHDASetAudioProps; // donor AppleIntelFramebuffer::setAudioProperties (-wex-tgl-hdawake)
@@ -4825,6 +4826,7 @@ void XE::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 	tglHDACodecWakeArg=checkKernelArgument("-wex-tgl-hdacodecwake");
 	tglHDALinkArg=checkKernelArgument("-wex-tgl-hdalink");
 	tglHDAVCArg=checkKernelArgument("-wex-tgl-hdavc");
+	tglHDATcselArg=checkKernelArgument("-wex-tgl-hdatcsel");
 	IORegistryEntry::getRegistryRoot()->setProperty("WhateverXeSkipGPUTicks",tglSkipGPUTicks);
     // ADLP_LOAD_ONLY_KERNEL: do not enter TGL MMIO/FIA, bootstrap or VM setup.
     const auto physicalEntry=XELP::deviceEntry(xeProfile.identity);
@@ -19336,6 +19338,31 @@ __attribute__((noinline)) static void tglHDACRSTPulse(TGLHDASampler &h) {
  SYSLOG("xe","TGLHDACRST wake %d | gctl %08x state %04x low %08x high %08x | STATESTS or %04x final %04x | chick %08x set %08x pulse-end %08x restored %08x | cgctl %04x off %04x restored %04x",
   wake,rec[0],rec[1],rec[2],rec[3],rec[4],rec[5],rec[8],rec[9],rec[10],rec[11],rec[12],rec[13],rec[14]);
 }
+// 12-06: STATESTS reached 0x0005 only with TCSEL=7 (Apple setupIntelHostInterface).
+// Set it before AppleHDA's first controller reset (~1 s) and keep it; hold the
+// codec wake override + CGCTL bit6 clear until 3 s, then restore those two.
+static uint32_t tglHDATc[12];
+__attribute__((noinline)) static void tglHDATcselEarly(TGLHDASampler &h,uint32_t ms) {
+ static uint8_t stage;
+ if(!tglHDATcselArg||!h.hda||stage>=2)return;
+ auto chick=reinterpret_cast<volatile uint32_t *>(h.base+0x65F10);
+ const bool wake=tglHDACodecWakeArg;
+ if(stage==0) {
+  stage=1;tglHDATc[0]=ms;tglHDATc[1]=h.hda->configRead8(0x44);
+  h.hda->configWrite8(0x44,(uint8_t)((tglHDATc[1]&~7u)|7u));tglHDATc[2]=h.hda->configRead8(0x44);
+  if(wake){
+   tglHDATc[3]=*chick;*chick=tglHDATc[3]|0x8000u;tglHDATc[4]=*chick;
+   tglHDATc[5]=h.hda->configRead16(0x48);h.hda->configWrite16(0x48,(uint16_t)(tglHDATc[5]&~0x40u));tglHDATc[6]=h.hda->configRead16(0x48);
+  }
+ } else if(ms>=3000) {
+  stage=2;tglHDATc[7]=ms;tglHDATc[8]=*chick;tglHDATc[9]=h.hda->configRead8(0x44);
+  if(wake){*chick=tglHDATc[3];h.hda->configWrite16(0x48,(uint16_t)tglHDATc[5]);}
+  tglHDATc[10]=*chick;tglHDATc[11]=h.hda->configRead16(0x48);
+ } else return;
+ IORegistryEntry::getRegistryRoot()->setProperty("TGLHDATcsel",tglHDATc,sizeof(tglHDATc));
+ SYSLOG("xe","TGLHDATCSEL stage %u ms %u | tcsel %02x -> %02x | chick %08x -> %08x cg %04x -> %04x | end ms %u chick %08x tcsel %02x restored chick %08x cg %04x",
+  stage,tglHDATc[0],tglHDATc[1],tglHDATc[2],tglHDATc[3],tglHDATc[4],tglHDATc[5],tglHDATc[6],tglHDATc[7],tglHDATc[8],tglHDATc[9],tglHDATc[10],tglHDATc[11]);
+}
 static uint32_t tglHDALastRowMs;
 static void tglHDASample(void *, void *) {
  auto &h=tglHDASampler;
@@ -19343,6 +19370,7 @@ static void tglHDASample(void *, void *) {
  const uint32_t ms=static_cast<uint32_t>((t-h.t0)/1000000);
  const bool fast=ms<=8000;
  if(fast)tglHDAFastPCH(h,ms);
+ tglHDATcselEarly(h,ms);
  static bool snapA,snapB;
  if(!snapA && h.hdaMap){snapA=true;tglHDALinkSnapshot(h,0,ms);}
  else if(!snapB && ms>=3000){snapB=true;tglHDALinkSnapshot(h,1,ms);}
