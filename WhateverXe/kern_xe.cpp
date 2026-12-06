@@ -12215,9 +12215,10 @@ static bool installTGLHangWakeFix(KernelPatcher &patcher, size_t index, mach_vm_
         !TGLHangWakeFix::matchesDonorBytes(reinterpret_cast<const uint8_t *>(address), size))
         return false;
     auto *jt = reinterpret_cast<uint8_t *>(address + TGLHangWakeFix::JumpTableOffset);
-    patcher.routeBlock(reinterpret_cast<mach_vm_address_t>(jt),
-        const_cast<uint8_t *>(TGLHangWakeFix::Replace), TGLHangWakeFix::JumpTableBytes);
-    const bool ok = patcher.getError() == KernelPatcher::Error::NoError &&
+    // Only one byte differs. No multi-entry memcpy or transient table change.
+    const auto rc = patcher.routeBlock(reinterpret_cast<mach_vm_address_t>(jt + TGLHangWakeFix::ChangedByte),
+        TGLHangWakeFix::Replace + TGLHangWakeFix::ChangedByte, 1);
+    const bool ok = rc == 0 && patcher.getError() == KernelPatcher::Error::NoError &&
         !memcmp(jt, TGLHangWakeFix::Replace, TGLHangWakeFix::JumpTableBytes);
     patcher.clearError();
     return ok;

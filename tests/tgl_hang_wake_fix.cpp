@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstring>
 #include <vector>
+#include <utility>
 
 static void testInvariants() {
 	using namespace TGLHangWakeFix;
@@ -35,11 +36,26 @@ static void testDonorByteMatcher() {
 	std::vector<uint8_t> img(minSize, 0xCC);
 	memcpy(img.data() + GatherKeyRingDataOffset, Prologue, sizeof(Prologue));
 	memcpy(img.data() + EpilogueOffset, Epilogue, sizeof(Epilogue));
+	memcpy(img.data() + EntrySetupOffset, EntrySetup, sizeof(EntrySetup));
+	memcpy(img.data() + DispatchOffset, Dispatch, sizeof(Dispatch));
+	memcpy(img.data() + UnbalancedTailOffset, UnbalancedTail, sizeof(UnbalancedTail));
 	memcpy(img.data() + JumpTableOffset, Find, JumpTableBytes);
 
 	assert(matchesDonorBytes(img.data(), img.size()));
 	assert(!matchesDonorBytes(nullptr, img.size()));
 	assert(!matchesDonorBytes(img.data(), minSize - 1U));
+
+	// Mutate every byte in each newly qualified body range independently.
+	for (const auto &range : {std::pair<size_t,size_t>{EntrySetupOffset,sizeof(EntrySetup)},
+	                         {DispatchOffset,sizeof(Dispatch)},{UnbalancedTailOffset,sizeof(UnbalancedTail)}}) {
+		for (size_t i=0;i<range.second;++i) {
+			auto bad=img; bad[range.first+i]^=1;
+			assert(!matchesDonorBytes(bad.data(),bad.size()));
+		}
+	}
+	// The external relocation is deliberately not part of the guard.
+	for(size_t i=0x2dbde;i<0x2dbe2;++i) img[i]^=1;
+	assert(matchesDonorBytes(img.data(),img.size()));
 
 	// Mutated prologue must fail
 	{

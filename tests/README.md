@@ -470,3 +470,5 @@ in CPU RAM with a stubbed `SafeForceWake(bool, uint32_t)`, proving the unbalance
 `SafeForceWake(false, 4)` call disappears after patching while `VCS2` remains
 unchanged. No GPU reset, kernel write protection or RC6 residency is measured in
 these CPU tests.
+
+The CCS0 ForceWake candidate additionally qualifies the actual entry/dispatch and unbalanced tail bytes (excluding the relocated bzero displacement), and changes only the single differing jump-table byte. Run `python3 tests/tgl_hang_wake_install.py /path/to/25G342/AppleIntelTGLGraphics` for the pinned donor. It extracts the production installer, checking every guarded byte, symbol and size rejection, Lilu return/error/readback failure and exactly one changed byte in the original image. The patcher and image are in host RAM, not the live kernel. Hardware acceptance and first-hang causation remain separate.
