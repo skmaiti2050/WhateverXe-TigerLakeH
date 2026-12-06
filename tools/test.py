@@ -55,7 +55,7 @@ ACCELERATOR_TESTS = """xelp_video_irq adlp_video_route tgl_ccs tgl_completion_ca
 tgl_ff_mode tgl_object_preemption tgl_object_selector tgl_render_flush
 dsi_backing_adapter dsi_backing_native tgl_rpcs_native small_gt_urb
 tgl_tlb_preparser tgl_semaphore_tlb tgl_iosurface_compression tgl_gt2_urb tgl_heap_depth tgl_blit_copy tgl_push_wait tgl_vdenc
-tgl_native_sleep_abi tgl_s0_irq_boundary tgl_hang_wake_fix""".split()
+tgl_native_sleep_abi tgl_s0_irq_boundary tgl_hang_wake_fix tgl_hang_wake_install""".split()
 
 @dataclass
 class Job:
