@@ -31,6 +31,7 @@ static bool tglHDATcselResetArg; // -wex-tgl-hdatcselreset: put TCSEL back to it
 static bool tglHDARingArg; // -wex-tgl-hdaring: read-only CORB/RIRB trace for 25 s after the audio-codec-info kick
 static bool tglHDAFreqArg; // -wex-tgl-hdafreq: AUD_FREQ_CNTRL 0x9010 (i915 AUD_FREQ_TGL_BROKEN) -> 0x8010 (AUD_FREQ_GEN12), kept
 static uint32_t tglHDAFreq[3];
+static bool tglHDAPG4Arg; // -wex-tgl-hdapg4: native enablePowerWellPG(4) instead of (3) (Route B success had PWR_WELL_CTL2 0xff)
 static bool tglHDAVCArg; // -wex-tgl-hdavc: Apple setupIntelHostInterface VC1/TC7 (ECAM 0x120 |= 0x80000080, TCSEL=7) around the CRST pulse
 static bool tglHDACRSTArg; // -wex-tgl-hdacrst: one-shot HDA controller CRST pulse
 static mach_vm_address_t tglHDASetAudioProps; // donor AppleIntelFramebuffer::setAudioProperties (-wex-tgl-hdawake)
@@ -4831,6 +4832,7 @@ void XE::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 	tglHDACodecWakeArg=checkKernelArgument("-wex-tgl-hdacodecwake");
 	tglHDALinkArg=checkKernelArgument("-wex-tgl-hdalink");
 	tglHDAVCArg=checkKernelArgument("-wex-tgl-hdavc");
+	tglHDAPG4Arg=checkKernelArgument("-wex-tgl-hdapg4");
 	tglHDAFreqArg=checkKernelArgument("-wex-tgl-hdafreq");
 	tglHDARingArg=checkKernelArgument("-wex-tgl-hdaring");
 	tglHDATcselResetArg=checkKernelArgument("-wex-tgl-hdatcselreset");
@@ -19498,7 +19500,8 @@ __attribute__((noinline)) static void tglHDAWakeExperiment(mach_vm_address_t ena
  const bool mmio=__atomic_load_n(&st.stage,__ATOMIC_ACQUIRE)==2 && st.base && st.record[15]>=0x45408;
  for(unsigned i=0;i<6;i++)rec[i]=*reinterpret_cast<uint32_t *>(p+0x20+4*i);
  if(mmio){rec[8]=*reinterpret_cast<volatile uint32_t *>(st.base+0x45400);rec[9]=*reinterpret_cast<volatile uint32_t *>(st.base+0x45404);}
- reinterpret_cast<void (*)(void *,uint32_t)>(enablePG)(power,3);
+ reinterpret_cast<void (*)(void *,uint32_t)>(enablePG)(power,tglHDAPG4Arg?4:3);
+ rec[7]=tglHDAPG4Arg?4:3;
  for(unsigned i=0;i<6;i++)rec[16-6+i]=*reinterpret_cast<uint32_t *>(p+0x20+4*i);
  // layout: [0..5] refs before, [8,9] ctl before, [10..15] refs after
  uint32_t ctl[2] {};
