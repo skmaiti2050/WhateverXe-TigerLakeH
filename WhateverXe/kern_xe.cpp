@@ -28,6 +28,7 @@ static bool tglHDACodecWakeArg; // -wex-tgl-hdacodecwake: wrap the CRST pulse in
 static bool tglHDATcselArg; // -wex-tgl-hdatcsel: TCSEL=7 (kept) + wake override held across AppleHDA's own first reset
 static bool tglHDAWakeHoldArg; // -wex-tgl-hdawakehold: keep AUD_CHICKENBIT bit15 set for the session (only CGCTL restored at 3 s)
 static bool tglHDATcselResetArg; // -wex-tgl-hdatcselreset: put TCSEL back to its original value at 3 s
+static bool tglHDARingArg; // -wex-tgl-hdaring: read-only CORB/RIRB trace for 25 s after the audio-codec-info kick
 static bool tglHDAVCArg; // -wex-tgl-hdavc: Apple setupIntelHostInterface VC1/TC7 (ECAM 0x120 |= 0x80000080, TCSEL=7) around the CRST pulse
 static bool tglHDACRSTArg; // -wex-tgl-hdacrst: one-shot HDA controller CRST pulse
 static mach_vm_address_t tglHDASetAudioProps; // donor AppleIntelFramebuffer::setAudioProperties (-wex-tgl-hdawake)
@@ -4828,6 +4829,7 @@ void XE::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 	tglHDACodecWakeArg=checkKernelArgument("-wex-tgl-hdacodecwake");
 	tglHDALinkArg=checkKernelArgument("-wex-tgl-hdalink");
 	tglHDAVCArg=checkKernelArgument("-wex-tgl-hdavc");
+	tglHDARingArg=checkKernelArgument("-wex-tgl-hdaring");
 	tglHDATcselResetArg=checkKernelArgument("-wex-tgl-hdatcselreset");
 	tglHDAWakeHoldArg=checkKernelArgument("-wex-tgl-hdawakehold");
 	tglHDATcselArg=checkKernelArgument("-wex-tgl-hdatcsel");
@@ -19368,12 +19370,62 @@ __attribute__((noinline)) static void tglHDATcselEarly(TGLHDASampler &h,uint32_t
  SYSLOG("xe","TGLHDATCSEL stage %u ms %u | tcsel %02x -> %02x | chick %08x -> %08x cg %04x -> %04x | end ms %u chick %08x tcsel %02x restored chick %08x cg %04x",
   stage,tglHDATc[0],tglHDATc[1],tglHDATc[2],tglHDATc[3],tglHDATc[4],tglHDATc[5],tglHDATc[6],tglHDATc[7],tglHDATc[8],tglHDATc[9],tglHDATc[10],tglHDATc[11]);
 }
+// Read-only CORB/RIRB trace. Entries: {ms|type<<28, a, b}. type 1 = CORB verb
+// (a=index, b=verb), type 2 = RIRB response (a=index|resp_ex<<16, b=response),
+// type 3 = pointer state (a=corbwp|corbrp<<16, b=rirbwp|rirbctl<<16|rirbsts<<24).
+static uint32_t tglHDARingUntil, tglHDARingN;
+static uint32_t tglHDARingLog[600][3];
+static IOMemoryMap *tglHDACorbMap,*tglHDARirbMap;
+static uint16_t tglHDACorbLast,tglHDARirbLast;
+__attribute__((noinline)) static IOMemoryMap *tglHDAMapPhys(uint64_t pa,uint32_t len) {
+ if(!pa)return nullptr;
+ auto md=IOMemoryDescriptor::withPhysicalAddress(pa,len,kIODirectionIn);if(!md)return nullptr;
+ auto m=md->map(kIOMapInhibitCache|kIOMapReadOnly);md->release();return m;
+}
+__attribute__((noinline)) static void tglHDARingAdd(uint32_t type,uint32_t ms,uint32_t a,uint32_t b) {
+ if(tglHDARingN>=600)return;
+ auto e=tglHDARingLog[tglHDARingN++];e[0]=(ms&0x0fffffff)|(type<<28);e[1]=a;e[2]=b;
+}
+__attribute__((noinline)) static void tglHDARingStart(TGLHDASampler &h,uint32_t ms) {
+ if(!tglHDARingArg||tglHDARingUntil||!h.hdaMap||h.hdaMap->getLength()<0x60)return;
+ auto m=reinterpret_cast<volatile uint8_t *>(h.hdaMap->getVirtualAddress());
+ const uint64_t corb=((uint64_t)*reinterpret_cast<volatile uint32_t *>(m+0x44)<<32)|(*reinterpret_cast<volatile uint32_t *>(m+0x40)&~0x7Fu);
+ const uint64_t rirb=((uint64_t)*reinterpret_cast<volatile uint32_t *>(m+0x54)<<32)|(*reinterpret_cast<volatile uint32_t *>(m+0x50)&~0x7Fu);
+ tglHDACorbMap=tglHDAMapPhys(corb,0x400);tglHDARirbMap=tglHDAMapPhys(rirb,0x800);
+ tglHDACorbLast=*reinterpret_cast<volatile uint16_t *>(m+0x48)&0xFF;tglHDARirbLast=*reinterpret_cast<volatile uint16_t *>(m+0x58)&0xFF;
+ tglHDARingUntil=ms+25000;
+ tglHDARingAdd(0,ms,(uint32_t)corb,(uint32_t)rirb);
+ tglHDARingAdd(0,ms,(tglHDACorbMap?1:0)|(tglHDARirbMap?2:0)|(*reinterpret_cast<volatile uint8_t *>(m+0x4E)<<8)|(*reinterpret_cast<volatile uint8_t *>(m+0x5E)<<16),
+  (uint32_t)(corb>>32)|((uint32_t)(rirb>>32)<<16));
+}
+__attribute__((noinline)) static void tglHDARingPoll(TGLHDASampler &h,uint32_t ms) {
+ if(!tglHDARingUntil||!h.hdaMap)return;
+ auto m=reinterpret_cast<volatile uint8_t *>(h.hdaMap->getVirtualAddress());
+ const uint16_t cwp=*reinterpret_cast<volatile uint16_t *>(m+0x48)&0xFF, crp=*reinterpret_cast<volatile uint16_t *>(m+0x4A)&0xFF;
+ const uint16_t rwp=*reinterpret_cast<volatile uint16_t *>(m+0x58)&0xFF;
+ const bool done=ms>=tglHDARingUntil;
+ if(cwp!=tglHDACorbLast||rwp!=tglHDARirbLast||done) {
+  tglHDARingAdd(3,ms,cwp|(crp<<16),rwp|(*reinterpret_cast<volatile uint8_t *>(m+0x5C)<<16)|(*reinterpret_cast<volatile uint8_t *>(m+0x5D)<<24));
+  if(tglHDACorbMap){auto c=reinterpret_cast<volatile uint32_t *>(tglHDACorbMap->getVirtualAddress());
+   for(uint16_t i=tglHDACorbLast;i!=cwp;){i=(i+1)&0xFF;tglHDARingAdd(1,ms,i,c[i]);}}
+  if(tglHDARirbMap){auto r=reinterpret_cast<volatile uint32_t *>(tglHDARirbMap->getVirtualAddress());
+   for(uint16_t i=tglHDARirbLast;i!=rwp;){i=(i+1)&0xFF;tglHDARingAdd(2,ms,i|(r[i*2+1]<<16),r[i*2]);}}
+  tglHDACorbLast=cwp;tglHDARirbLast=rwp;
+  IORegistryEntry::getRegistryRoot()->setProperty("TGLHDARing",tglHDARingLog,tglHDARingN*sizeof(tglHDARingLog[0]));
+ }
+ if(done){tglHDARingUntil=0xFFFFFFFFu;
+  if(tglHDACorbMap){tglHDACorbMap->release();tglHDACorbMap=nullptr;}
+  if(tglHDARirbMap){tglHDARirbMap->release();tglHDARirbMap=nullptr;}}
+}
 static uint32_t tglHDALastRowMs;
 static void tglHDASample(void *, void *) {
  auto &h=tglHDASampler;
  uint64_t t;clock_get_uptime(&t);absolutetime_to_nanoseconds(t,&t);
  const uint32_t ms=static_cast<uint32_t>((t-h.t0)/1000000);
- const bool fast=ms<=8000;
+ if(tglHDAGateMs)tglHDARingStart(h,ms);
+ const bool ring=tglHDARingUntil && tglHDARingUntil!=0xFFFFFFFFu;
+ if(ring)tglHDARingPoll(h,ms);
+ const bool fast=ms<=8000||ring;
  if(fast)tglHDAFastPCH(h,ms);
  tglHDATcselEarly(h,ms);
  static bool snapA,snapB;

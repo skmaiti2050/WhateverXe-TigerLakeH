@@ -161,5 +161,6 @@
   "-wex-tgl-hdavc": [],
   "-wex-tgl-hdatcsel": [],
   "-wex-tgl-hdawakehold": [],
-  "-wex-tgl-hdatcselreset": []
+  "-wex-tgl-hdatcselreset": [],
+  "-wex-tgl-hdaring": []
 }
