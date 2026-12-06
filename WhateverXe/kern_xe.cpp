@@ -19409,13 +19409,25 @@ __attribute__((noinline)) static void tglHDARingStart(TGLHDASampler &h,uint32_t 
  tglHDARingAdd(0,ms,(tglHDACorbMap?1:0)|(tglHDARirbMap?2:0)|(*reinterpret_cast<volatile uint8_t *>(m+0x4E)<<8)|(*reinterpret_cast<volatile uint8_t *>(m+0x5E)<<16),
   (uint32_t)(corb>>32)|((uint32_t)(rirb>>32)<<16));
 }
+// type 4: {ms, DC_STATE_EN 0x45504, DC5 count 0x101084 | DC6 count 0x101088 <<16} (read-only)
+__attribute__((noinline)) static void tglHDADCSample(TGLHDASampler &h,uint32_t ms,bool force) {
+ static uint32_t last[3];static bool have;
+ if(!h.base||h.length<0x101090)return;
+ const uint32_t dc=*reinterpret_cast<volatile uint32_t *>(h.base+0x45504);
+ const uint32_t c5=*reinterpret_cast<volatile uint32_t *>(h.base+0x101084), c6=*reinterpret_cast<volatile uint32_t *>(h.base+0x101088);
+ if(!force && have && dc==last[0] && c5==last[1] && c6==last[2])return;
+ have=true;last[0]=dc;last[1]=c5;last[2]=c6;
+ tglHDARingAdd(4,ms,dc,(c5&0xffff)|(c6<<16));
+}
 __attribute__((noinline)) static void tglHDARingPoll(TGLHDASampler &h,uint32_t ms) {
  if(!tglHDARingUntil||!h.hdaMap)return;
+ tglHDADCSample(h,ms,false);
  auto m=reinterpret_cast<volatile uint8_t *>(h.hdaMap->getVirtualAddress());
  const uint16_t cwp=*reinterpret_cast<volatile uint16_t *>(m+0x48)&0xFF, crp=*reinterpret_cast<volatile uint16_t *>(m+0x4A)&0xFF;
  const uint16_t rwp=*reinterpret_cast<volatile uint16_t *>(m+0x58)&0xFF;
  const bool done=ms>=tglHDARingUntil;
  if(cwp!=tglHDACorbLast||rwp!=tglHDARirbLast||done) {
+  tglHDADCSample(h,ms,true);
   tglHDARingAdd(3,ms,cwp|(crp<<16),rwp|(*reinterpret_cast<volatile uint8_t *>(m+0x5C)<<16)|(*reinterpret_cast<volatile uint8_t *>(m+0x5D)<<24));
   if(tglHDACorbMap){auto c=reinterpret_cast<volatile uint32_t *>(tglHDACorbMap->getVirtualAddress());
    for(uint16_t i=tglHDACorbLast;i!=cwp;){i=(i+1)&0xFF;tglHDARingAdd(1,ms,i,c[i]);}}
