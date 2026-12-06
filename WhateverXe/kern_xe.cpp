@@ -29,6 +29,8 @@ static bool tglHDATcselArg; // -wex-tgl-hdatcsel: TCSEL=7 (kept) + wake override
 static bool tglHDAWakeHoldArg; // -wex-tgl-hdawakehold: keep AUD_CHICKENBIT bit15 set for the session (only CGCTL restored at 3 s)
 static bool tglHDATcselResetArg; // -wex-tgl-hdatcselreset: put TCSEL back to its original value at 3 s
 static bool tglHDARingArg; // -wex-tgl-hdaring: read-only CORB/RIRB trace for 25 s after the audio-codec-info kick
+static bool tglHDAFreqArg; // -wex-tgl-hdafreq: AUD_FREQ_CNTRL 0x9010 (i915 AUD_FREQ_TGL_BROKEN) -> 0x8010 (AUD_FREQ_GEN12), kept
+static uint32_t tglHDAFreq[3];
 static bool tglHDAVCArg; // -wex-tgl-hdavc: Apple setupIntelHostInterface VC1/TC7 (ECAM 0x120 |= 0x80000080, TCSEL=7) around the CRST pulse
 static bool tglHDACRSTArg; // -wex-tgl-hdacrst: one-shot HDA controller CRST pulse
 static mach_vm_address_t tglHDASetAudioProps; // donor AppleIntelFramebuffer::setAudioProperties (-wex-tgl-hdawake)
@@ -4829,6 +4831,7 @@ void XE::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 	tglHDACodecWakeArg=checkKernelArgument("-wex-tgl-hdacodecwake");
 	tglHDALinkArg=checkKernelArgument("-wex-tgl-hdalink");
 	tglHDAVCArg=checkKernelArgument("-wex-tgl-hdavc");
+	tglHDAFreqArg=checkKernelArgument("-wex-tgl-hdafreq");
 	tglHDARingArg=checkKernelArgument("-wex-tgl-hdaring");
 	tglHDATcselResetArg=checkKernelArgument("-wex-tgl-hdatcselreset");
 	tglHDAWakeHoldArg=checkKernelArgument("-wex-tgl-hdawakehold");
@@ -19354,7 +19357,15 @@ __attribute__((noinline)) static void tglHDATcselEarly(TGLHDASampler &h,uint32_t
  auto chick=reinterpret_cast<volatile uint32_t *>(h.base+0x65F10);
  const bool wake=tglHDACodecWakeArg;
  if(stage==0) {
-  stage=1;tglHDATc[0]=ms;tglHDATc[1]=h.hda->configRead8(0x44);
+  stage=1;
+  if(tglHDAFreqArg) { // i915 intel_audio: replace the known-bad TGL BIOS value only
+   auto f=reinterpret_cast<volatile uint32_t *>(h.base+0x65900);
+   tglHDAFreq[0]=*f;
+   if(tglHDAFreq[0]==0x9010u){*f=0x8010u;tglHDAFreq[2]=1;}
+   tglHDAFreq[1]=*f;
+   IORegistryEntry::getRegistryRoot()->setProperty("TGLHDAFreq",tglHDAFreq,sizeof(tglHDAFreq));
+  }
+  tglHDATc[0]=ms;tglHDATc[1]=h.hda->configRead8(0x44);
   h.hda->configWrite8(0x44,(uint8_t)((tglHDATc[1]&~7u)|7u));tglHDATc[2]=h.hda->configRead8(0x44);
   if(wake){
    tglHDATc[3]=*chick;*chick=tglHDATc[3]|0x8000u;tglHDATc[4]=*chick;
