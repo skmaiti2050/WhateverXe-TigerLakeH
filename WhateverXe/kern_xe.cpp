@@ -25,6 +25,7 @@
 #include "kern_alderlake_n.hpp"
 static bool tglHDALinkArg; // -wex-tgl-hdalink: set LCTL.SPA on HDA multi-links around the CRST pulse
 static bool tglHDACodecWakeArg; // -wex-tgl-hdacodecwake: wrap the CRST pulse in AUD_CHICKENBIT bit15 + CGCTL bit6 clear
+static bool tglHDAVCArg; // -wex-tgl-hdavc: Apple setupIntelHostInterface VC1/TC7 (ECAM 0x120 |= 0x80000080, TCSEL=7) around the CRST pulse
 static bool tglHDACRSTArg; // -wex-tgl-hdacrst: one-shot HDA controller CRST pulse
 static mach_vm_address_t tglHDASetAudioProps; // donor AppleIntelFramebuffer::setAudioProperties (-wex-tgl-hdawake)
 #include "kern_xelp_device.hpp"
@@ -4823,6 +4824,7 @@ void XE::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 	tglHDACRSTArg=tglHDACRST;
 	tglHDACodecWakeArg=checkKernelArgument("-wex-tgl-hdacodecwake");
 	tglHDALinkArg=checkKernelArgument("-wex-tgl-hdalink");
+	tglHDAVCArg=checkKernelArgument("-wex-tgl-hdavc");
 	IORegistryEntry::getRegistryRoot()->setProperty("WhateverXeSkipGPUTicks",tglSkipGPUTicks);
     // ADLP_LOAD_ONLY_KERNEL: do not enter TGL MMIO/FIA, bootstrap or VM setup.
     const auto physicalEntry=XELP::deviceEntry(xeProfile.identity);
@@ -19202,6 +19204,28 @@ static bool tglHDACRSTDone;
 // HDA multi-link (ML) capability + PCI link-related config snapshots. Read only.
 // Layout per Linux hdac_ext: LLCH at 0x14 -> cap chain (id bits 27:16, next 15:0),
 // ML cap id 2; link n regs at ml+0x40+0x40*n (LCAP +0, LCTL +4; SPA bit16, CPA bit23).
+// IOPCIFamily treats 0:31:3 as conventional PCI (no PCIe cap), so configRead32
+// beyond 0xFF returns all-ones. Map the controller's ECAM page directly.
+static IOMemoryMap *tglHDAEcamMap;
+static volatile uint8_t *tglHDAEcam;
+__attribute__((noinline)) static volatile uint8_t *tglHDAGetEcam(TGLHDASampler &h) {
+ if(tglHDAEcam||!h.hda)return tglHDAEcam;
+ static bool tried;if(tried)return nullptr;tried=true;
+ uint64_t base=0;
+ for(IORegistryEntry *e=h.hda;e && !base;e=e->getParentEntry(gIOServicePlane))
+  if(auto n=OSDynamicCast(OSNumber,e->getProperty("acpi-mmcfg-seg0")))base=n->unsigned64BitValue();
+ if(!base||(base&0xfffff))return nullptr;
+ const uint64_t pa=base+((uint64_t)h.hda->getBusNumber()<<20)+((uint64_t)h.hda->getDeviceNumber()<<15)+((uint64_t)h.hda->getFunctionNumber()<<12);
+ auto md=IOMemoryDescriptor::withPhysicalAddress(pa,0x1000,kIODirectionInOut);if(!md)return nullptr;
+ auto map=md->map(kIOMapInhibitCache);md->release();if(!map)return nullptr;
+ auto v=reinterpret_cast<volatile uint8_t *>(map->getVirtualAddress());
+ if(*reinterpret_cast<volatile uint32_t *>(v)!=0x43c88086u){map->release();return nullptr;}
+ tglHDAEcamMap=map;tglHDAEcam=v;
+ SYSLOG("xe","TGLHDAVC ecam pa %llx vccap %08x vc0cap %08x vc0ctl %08x vcicap %08x vcictl %08x vcists %08x tcsel %02x",pa,
+  *reinterpret_cast<volatile uint32_t *>(v+0x100),*reinterpret_cast<volatile uint32_t *>(v+0x110),*reinterpret_cast<volatile uint32_t *>(v+0x114),
+  *reinterpret_cast<volatile uint32_t *>(v+0x11C),*reinterpret_cast<volatile uint32_t *>(v+0x120),*reinterpret_cast<volatile uint32_t *>(v+0x124),h.hda->configRead8(0x44));
+ return v;
+}
 struct TGLHDALinkSnap {uint32_t tag,ms,ml,mlcd,lcap[4],lctl[4],cfg40,cfg44,cfg48,cfg120;};
 static TGLHDALinkSnap tglHDALinkSnaps[8];
 static uint32_t tglHDALinkCount, tglHDAMLOff;
@@ -19224,7 +19248,7 @@ __attribute__((noinline)) static void tglHDALinkSnapshot(TGLHDASampler &h,uint32
    n.lctl[l]=*reinterpret_cast<volatile uint32_t *>(m+n.ml+0x40+0x40*l+4);
   }
  }
- n.cfg40=h.hda->configRead32(0x40);n.cfg44=h.hda->configRead32(0x44);n.cfg48=h.hda->configRead32(0x48);n.cfg120=h.hda->configRead32(0x120);
+ n.cfg40=h.hda->configRead32(0x40);n.cfg44=h.hda->configRead32(0x44);n.cfg48=h.hda->configRead32(0x48);{auto e=tglHDAGetEcam(h);n.cfg120=e?*reinterpret_cast<volatile uint32_t *>(e+0x120):0xEEEEEEEEu;}
  tglHDALinkSnaps[tglHDALinkCount++]=n;
  SYSLOG("xe","TGLHDALINK tag %u ms %u ml %x mlcd %08x lcap %08x %08x %08x %08x lctl %08x %08x %08x %08x cfg40 %08x cfg44 %08x cfg48 %08x cfg120 %08x",
   tag,ms,n.ml,n.mlcd,n.lcap[0],n.lcap[1],n.lcap[2],n.lcap[3],n.lctl[0],n.lctl[1],n.lctl[2],n.lctl[3],n.cfg40,n.cfg44,n.cfg48,n.cfg120);
@@ -19265,6 +19289,17 @@ __attribute__((noinline)) static void tglHDACRSTPulse(TGLHDASampler &h) {
  const bool wake=tglHDACodecWakeArg;
  uint32_t linkChanged=0;
  if(tglHDALinkArg){tglHDALinkSnapshot(h,3,0);linkChanged=tglHDALinkPowerUp(h);tglHDALinkSnapshot(h,4,linkChanged);}
+ uint32_t vc[10] {};
+ volatile uint8_t *ecam=tglHDAVCArg?tglHDAGetEcam(h):nullptr;
+ if(ecam) {
+  auto ctl=reinterpret_cast<volatile uint32_t *>(ecam+0x120);
+  auto sts=reinterpret_cast<volatile uint16_t *>(ecam+0x126);
+  vc[0]=1;vc[1]=*ctl;vc[2]=h.hda->configRead8(0x44);
+  h.hda->configWrite8(0x44,(uint8_t)((vc[2]&~7u)|7u));vc[3]=h.hda->configRead8(0x44);
+  *ctl=vc[1]|0x80000080u;vc[4]=*ctl;
+  unsigned k;for(k=0;k<1000 && (*sts&2);k++)IODelay(10);
+  vc[5]=*sts;vc[6]=k;
+ }
  uint16_t cg=0;
  if(wake) {
   rec[8]=*chick;
@@ -19287,8 +19322,16 @@ __attribute__((noinline)) static void tglHDACRSTPulse(TGLHDASampler &h) {
   *chick=rec[8];rec[11]=*chick;                   // restore original
   h.hda->configWrite16(0x48,cg);rec[14]=h.hda->configRead16(0x48);
  }
+ if(ecam) {
+  vc[7]=*reinterpret_cast<volatile uint32_t *>(ecam+0x120);
+  *reinterpret_cast<volatile uint32_t *>(ecam+0x120)=vc[1];h.hda->configWrite8(0x44,(uint8_t)vc[2]);
+  vc[8]=*reinterpret_cast<volatile uint32_t *>(ecam+0x120);vc[9]=h.hda->configRead8(0x44);
+  IORegistryEntry::getRegistryRoot()->setProperty("TGLHDAVC",vc,sizeof(vc));
+  SYSLOG("xe","TGLHDAVC vcictl %08x tcsel %02x -> tcsel %02x vcictl %08x sts %04x wait %u | end %08x | restored %08x tcsel %02x",
+   vc[1],vc[2],vc[3],vc[4],vc[5],vc[6],vc[7],vc[8],vc[9]);
+ } else if(tglHDAVCArg) IORegistryEntry::getRegistryRoot()->setProperty("TGLHDAVC",(unsigned long long)0xBAD,32);
  if(tglHDALinkArg){tglHDALinkSnapshot(h,5,0);tglHDALinkRestore(h,linkChanged);tglHDALinkSnapshot(h,6,linkChanged);}
- rec[15]=wake|(tglHDALinkArg<<1);
+ rec[15]=wake|(tglHDALinkArg<<1)|((ecam!=nullptr)<<2);
  IORegistryEntry::getRegistryRoot()->setProperty("TGLHDACRST",rec,sizeof(rec));
  SYSLOG("xe","TGLHDACRST wake %d | gctl %08x state %04x low %08x high %08x | STATESTS or %04x final %04x | chick %08x set %08x pulse-end %08x restored %08x | cgctl %04x off %04x restored %04x",
   wake,rec[0],rec[1],rec[2],rec[3],rec[4],rec[5],rec[8],rec[9],rec[10],rec[11],rec[12],rec[13],rec[14]);

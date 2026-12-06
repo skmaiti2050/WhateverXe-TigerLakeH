@@ -157,5 +157,6 @@
   "-wex-tgl-hdacrst": [],
   "-wex-tgl-hdawake": [],
   "-wex-tgl-s0-csb-resync": [],
-  "-wex-tgl-edp-refdiag": ["-wex-tgl-displaywake-pwm"]
+  "-wex-tgl-edp-refdiag": ["-wex-tgl-displaywake-pwm"],
+  "-wex-tgl-hdavc": []
 }
