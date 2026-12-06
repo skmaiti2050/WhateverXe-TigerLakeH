@@ -27,6 +27,7 @@ static bool tglHDALinkArg; // -wex-tgl-hdalink: set LCTL.SPA on HDA multi-links 
 static bool tglHDACodecWakeArg; // -wex-tgl-hdacodecwake: wrap the CRST pulse in AUD_CHICKENBIT bit15 + CGCTL bit6 clear
 static bool tglHDATcselArg; // -wex-tgl-hdatcsel: TCSEL=7 (kept) + wake override held across AppleHDA's own first reset
 static bool tglHDAWakeHoldArg; // -wex-tgl-hdawakehold: keep AUD_CHICKENBIT bit15 set for the session (only CGCTL restored at 3 s)
+static bool tglHDATcselResetArg; // -wex-tgl-hdatcselreset: put TCSEL back to its original value at 3 s
 static bool tglHDAVCArg; // -wex-tgl-hdavc: Apple setupIntelHostInterface VC1/TC7 (ECAM 0x120 |= 0x80000080, TCSEL=7) around the CRST pulse
 static bool tglHDACRSTArg; // -wex-tgl-hdacrst: one-shot HDA controller CRST pulse
 static mach_vm_address_t tglHDASetAudioProps; // donor AppleIntelFramebuffer::setAudioProperties (-wex-tgl-hdawake)
@@ -4827,6 +4828,7 @@ void XE::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 	tglHDACodecWakeArg=checkKernelArgument("-wex-tgl-hdacodecwake");
 	tglHDALinkArg=checkKernelArgument("-wex-tgl-hdalink");
 	tglHDAVCArg=checkKernelArgument("-wex-tgl-hdavc");
+	tglHDATcselResetArg=checkKernelArgument("-wex-tgl-hdatcselreset");
 	tglHDAWakeHoldArg=checkKernelArgument("-wex-tgl-hdawakehold");
 	tglHDATcselArg=checkKernelArgument("-wex-tgl-hdatcsel");
 	IORegistryEntry::getRegistryRoot()->setProperty("WhateverXeSkipGPUTicks",tglSkipGPUTicks);
@@ -19358,8 +19360,9 @@ __attribute__((noinline)) static void tglHDATcselEarly(TGLHDASampler &h,uint32_t
   }
  } else if(ms>=3000) {
   stage=2;tglHDATc[7]=ms;tglHDATc[8]=*chick;tglHDATc[9]=h.hda->configRead8(0x44);
+  if(tglHDATcselResetArg)h.hda->configWrite8(0x44,(uint8_t)tglHDATc[1]);
   if(wake){if(!tglHDAWakeHoldArg)*chick=tglHDATc[3];h.hda->configWrite16(0x48,(uint16_t)tglHDATc[5]);}
-  tglHDATc[10]=*chick;tglHDATc[11]=h.hda->configRead16(0x48);
+  tglHDATc[10]=*chick;tglHDATc[11]=h.hda->configRead16(0x48)|((uint32_t)h.hda->configRead8(0x44)<<16);
  } else return;
  IORegistryEntry::getRegistryRoot()->setProperty("TGLHDATcsel",tglHDATc,sizeof(tglHDATc));
  SYSLOG("xe","TGLHDATCSEL stage %u ms %u | tcsel %02x -> %02x | chick %08x -> %08x cg %04x -> %04x | end ms %u chick %08x tcsel %02x restored chick %08x cg %04x",

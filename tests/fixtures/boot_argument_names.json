@@ -160,5 +160,6 @@
   "-wex-tgl-edp-refdiag": ["-wex-tgl-displaywake-pwm"],
   "-wex-tgl-hdavc": [],
   "-wex-tgl-hdatcsel": [],
-  "-wex-tgl-hdawakehold": []
+  "-wex-tgl-hdawakehold": [],
+  "-wex-tgl-hdatcselreset": []
 }
