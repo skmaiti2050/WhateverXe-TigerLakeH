@@ -164,5 +164,6 @@
   "-wex-tgl-hdatcselreset": [],
   "-wex-tgl-hdaring": [],
   "-wex-tgl-hdafreq": [],
-  "-wex-tgl-hdapg4": []
+  "-wex-tgl-hdapg4": [],
+  "-wex-tgl-hdawakepulse": []
 }

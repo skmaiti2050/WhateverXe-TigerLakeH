@@ -32,6 +32,16 @@ static bool tglHDARingArg; // -wex-tgl-hdaring: read-only CORB/RIRB trace for 25
 static bool tglHDAFreqArg; // -wex-tgl-hdafreq: AUD_FREQ_CNTRL 0x9010 (i915 AUD_FREQ_TGL_BROKEN) -> 0x8010 (AUD_FREQ_GEN12), kept
 static uint32_t tglHDAFreq[3];
 static bool tglHDAPG4Arg; // -wex-tgl-hdapg4: native enablePowerWellPG(4) instead of (3) (Route B success had PWR_WELL_CTL2 0xff)
+static bool tglHDAWakePulseArg; // -wex-tgl-hdawakepulse: VoodooHDA-style override pulse (off, 1.5 ms, on) before the kick and on each codec-2 CORB verb
+static uint32_t tglHDAPulses[4]; // count, last ms, chick before, chick after
+__attribute__((noinline)) static void tglHDAWakePulse(volatile uint8_t *base,uint32_t ms) {
+ if(!tglHDAWakePulseArg||!base)return;
+ auto c=reinterpret_cast<volatile uint32_t *>(base+0x65F10);
+ tglHDAPulses[2]=*c;
+ *c=*c&~0x8000u;IODelay(1500);*c=*c|0x8000u;IODelay(1500);
+ tglHDAPulses[0]++;tglHDAPulses[1]=ms;tglHDAPulses[3]=*c;
+ IORegistryEntry::getRegistryRoot()->setProperty("TGLHDAPulses",tglHDAPulses,sizeof(tglHDAPulses));
+}
 static bool tglHDAVCArg; // -wex-tgl-hdavc: Apple setupIntelHostInterface VC1/TC7 (ECAM 0x120 |= 0x80000080, TCSEL=7) around the CRST pulse
 static bool tglHDACRSTArg; // -wex-tgl-hdacrst: one-shot HDA controller CRST pulse
 static mach_vm_address_t tglHDASetAudioProps; // donor AppleIntelFramebuffer::setAudioProperties (-wex-tgl-hdawake)
@@ -4832,6 +4842,7 @@ void XE::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 	tglHDACodecWakeArg=checkKernelArgument("-wex-tgl-hdacodecwake");
 	tglHDALinkArg=checkKernelArgument("-wex-tgl-hdalink");
 	tglHDAVCArg=checkKernelArgument("-wex-tgl-hdavc");
+	tglHDAWakePulseArg=checkKernelArgument("-wex-tgl-hdawakepulse");
 	tglHDAPG4Arg=checkKernelArgument("-wex-tgl-hdapg4");
 	tglHDAFreqArg=checkKernelArgument("-wex-tgl-hdafreq");
 	tglHDARingArg=checkKernelArgument("-wex-tgl-hdaring");
@@ -19150,6 +19161,7 @@ __attribute__((noinline)) static void tglHDASnapFB(uint32_t ms) {
    uint32_t before=cur&&cur->getLength()>=4?*static_cast<const uint32_t *>(cur->getBytesNoCopy()):0xFFFFFFFF;
    if(svc && before==0) {
     tglHDAKicked[n.port]=true;
+    tglHDAWakePulse(tglHDASampler.base,ms);
     const auto rc=reinterpret_cast<uint32_t (*)(void *)>(tglHDASetAudioProps)(svc);
     cur=OSDynamicCast(OSData,svc->getProperty("audio-codec-info"));
     const uint32_t after=cur&&cur->getLength()>=4?*static_cast<const uint32_t *>(cur->getBytesNoCopy()):0xFFFFFFFF;
@@ -19432,7 +19444,9 @@ __attribute__((noinline)) static void tglHDARingPoll(TGLHDASampler &h,uint32_t m
   tglHDADCSample(h,ms,true);
   tglHDARingAdd(3,ms,cwp|(crp<<16),rwp|(*reinterpret_cast<volatile uint8_t *>(m+0x5C)<<16)|(*reinterpret_cast<volatile uint8_t *>(m+0x5D)<<24));
   if(tglHDACorbMap){auto c=reinterpret_cast<volatile uint32_t *>(tglHDACorbMap->getVirtualAddress());
-   for(uint16_t i=tglHDACorbLast;i!=cwp;){i=(i+1)&0xFF;tglHDARingAdd(1,ms,i,c[i]);}}
+   bool c2=false;
+   for(uint16_t i=tglHDACorbLast;i!=cwp;){i=(i+1)&0xFF;tglHDARingAdd(1,ms,i,c[i]);if((c[i]>>28)==2)c2=true;}
+   if(c2 && tglHDAPulses[0]<8)tglHDAWakePulse(h.base,ms);}
   if(tglHDARirbMap){auto r=reinterpret_cast<volatile uint32_t *>(tglHDARirbMap->getVirtualAddress());
    for(uint16_t i=tglHDARirbLast;i!=rwp;){i=(i+1)&0xFF;tglHDARingAdd(2,ms,i|(r[i*2+1]<<16),r[i*2]);}}
   tglHDACorbLast=cwp;tglHDARirbLast=rwp;
