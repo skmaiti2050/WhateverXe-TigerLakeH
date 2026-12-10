@@ -16640,7 +16640,7 @@ struct TGLCSBIO {
  void writeTail(uint32_t n) { *reinterpret_cast<volatile uint32_t *>(hwsp+0xBC)=n; }
  void resetPointers(uint32_t n) {
   acquire();auto reg=reinterpret_cast<volatile uint32_t *>(bar+pointerReg);
-  *reg=TGLCSB::pointerResetWrite(n);
+  *reg=TGLCSB::pointerResetWriteAll(n);
   (void)*reg; // posting read, including the second reset after CPU flush
  }
  void flushEntriesAndTail() {
@@ -16872,7 +16872,7 @@ void tglCSBInitialize(void *streamer,uint32_t flags=0,bool verifyWakeReset=false
  }
  engine.modeAtInit=mode;
  *reinterpret_cast<uint32_t *>(io.streamer+0x1C04)=engine.state.head;
- engine.hardwareReady=true;++engine.resets;
+ __atomic_store_n(&engine.hardwareReady,true,__ATOMIC_RELEASE);++engine.resets;
 }
 
 bool tglCSBModeSerialize(void *,void *,OSSerialize *serializer) {
@@ -17071,11 +17071,8 @@ bool XE::wrapTGLCSBInit(void *streamer,void *owner,void *loop,void *scheduler,un
   tglS0Dispatch[io.engine].clear();
   __atomic_store_n(tglS0LoadEvidence[io.engine],0ULL,__ATOMIC_RELEASE);
   __atomic_store_n(tglS0CaptureEvidence[io.engine],0U,__ATOMIC_RELEASE);
-  e.streamer=streamer;e.hardwareReady=false;
-  io.writeTail(TGLCSB::ResetIndex);
-  for (unsigned i=0;i<TGLCSB::Capacity;++i) io.writeEntry(i,TGLCSB::Sentinel);
-  io.flushEntriesAndTail();e.state.head=TGLCSB::ResetIndex;e.state.error=TGLCSB::Error::None;
-  *reinterpret_cast<uint32_t *>(io.streamer+0x1C04)=e.state.head;
+  e.streamer=streamer;
+  TGLCSB::prepareDeferredWake(e.state,io,*reinterpret_cast<uint32_t *>(io.streamer+0x1C04),e.hardwareReady);
  }
  return ok;
 }
@@ -17087,7 +17084,12 @@ void XE::wrapTGLCSBWake(void *streamer) {
  // The default wake policy remains CSB reinitialization; snapshot-based
  // preservation is opt-in. Never invoke the native six-entry reset (pointer 7).
  if (!checkKernelArgument("-wex-tgl-s0-csb-resync") || !tglS0SleepHookRouted) {
-  tglCSBInitialize(streamer);
+  // #299: resetCommandStreamersOnWake() runs BEFORE startGraphicsEngine()
+  // re-programs GFX_MODE bit 3 and HWS_PGA. Defer the MMIO CSB_PTR init to
+  // the first post-wake submission, mirroring wrapTGLCSBInit().
+  TGLCSBIO io(streamer,0);auto &e=tglCSBEngines[io.engine];
+  e.streamer=streamer;
+  TGLCSB::prepareDeferredWake(e.state,io,*reinterpret_cast<uint32_t *>(io.streamer+0x1C04),e.hardwareReady);
   return;
  }
  bool preserve=false,modeReady=false,verifyWakeReset=false;
@@ -17161,6 +17163,8 @@ void XE::wrapTGLCSBProcess(void *streamer,uint32_t flags) {
   return;
  }
  TGLCSBIO io(streamer,flags);auto &engine=tglCSBEngines[io.engine];
+ // #299: ignore early wake interrupts until the deferred init has run.
+ if (!TGLCSB::shouldProcessCSB(engine.hardwareReady)) return;
  TGLCSB::ActivityScope activity(tglS0SleepHookRouted?&engine.activity:nullptr);
  if (engine.streamer!=streamer ||
   *reinterpret_cast<uint32_t *>(io.streamer+0x1C04)!=engine.state.head)
@@ -18014,7 +18018,7 @@ void XE::wrapTGLHostSubmit(void *streamer,uint32_t flags) {
   if (e.streamer!=streamer) PANIC("igfx","CSB12 submission before native init");
   // A failed resume pointer proof must not be hidden by another destructive
   // queue init during submit. Only the separate native GPU reset may recover.
-  if (!e.hardwareReady && e.state.error!=TGLCSB::Error::ResetMismatch) tglCSBInitialize(streamer,flags);
+  if (!__atomic_load_n(&e.hardwareReady,__ATOMIC_ACQUIRE) && e.state.error!=TGLCSB::Error::ResetMismatch) tglCSBInitialize(streamer,flags);
   // Native submitExecList is void and unconditionally updates scheduler and
   // HW work.  A failed 12-entry mode re-arm must never reach that path.
   // There is no verified completion/error callback at this boundary; do not

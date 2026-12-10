@@ -53,6 +53,7 @@ struct TGLCSBIO {
  uint32_t readTail(){++reads;return tail;}
  uint32_t readMode(){++reads;return mode;}
  void writeMode(uint32_t value){mode=(mode&~(value>>16))|(value&(value>>16));}
+ void writeTail(uint32_t){} void writeEntry(uint32_t,uint64_t){} void flushEntriesAndTail(){}
 };
 @HELPERS@
 struct XE{void *tglObservationController=nullptr;mach_vm_address_t orgTGLHostIRQClassDisable=0,orgTGLCSBWake=0;static void wrapTGLHostIRQClassDisable(void *bridge);static void wrapTGLCSBWake(void *streamer);};

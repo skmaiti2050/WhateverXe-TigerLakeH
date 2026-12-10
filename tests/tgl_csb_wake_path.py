@@ -103,7 +103,7 @@ checks = {
         initialize.index("TGLCSB::initialize(engine.state,io)")
         < initialize.index("engine.modeAtInit=mode"),
     "submit retry goes through the guarded shared initializer":
-        "if (!e.hardwareReady && e.state.error!=TGLCSB::Error::ResetMismatch) tglCSBInitialize(streamer,flags)" in submit,
+        "if (!__atomic_load_n(&e.hardwareReady,__ATOMIC_ACQUIRE) && e.state.error!=TGLCSB::Error::ResetMismatch) tglCSBInitialize(streamer,flags)" in submit,
     "failed mode/queue admission blocks native submit (never drop stamp silently)":
         submit.index("if (!TGLCSB::canSubmit(e.hardwareReady,e.state.error))")
         < submit.index("orgTGLHostSubmit)(streamer,flags)"),

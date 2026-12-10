@@ -163,6 +163,13 @@ bool ensureCSB12Mode(const WakePlan &plan, IO &io, uint32_t &modeAfter) {
 constexpr uint32_t pointerResetWrite(uint32_t index) {
 	return 0x0F0F0000U | (index << 8) | index;
 }
+// #299 (coolchenK e94a055): reset bits 15:12 (HWSP write pointer), 11:8 (read
+// pointer) and 3:0 (MMIO write pointer) together to `index` (11 -> 0xFF0FBB0B),
+// leaving reserved bits 7:4 untouched, so HWSP and MMIO tails stay aligned.
+constexpr uint32_t pointerResetWriteAll(uint32_t index) {
+	const uint32_t v = index & 0xFU;
+	return 0xFF0F0000U | (v << 12) | (v << 8) | v;
+}
 
 // TGL format only; Xe_HP has different bit positions. A context identity has
 // both an 11-bit ID and a 6-bit submission counter. Never infer lite restore
@@ -340,6 +347,25 @@ void initialize(State &state, IO &io) {
 // pointer nibbles and the CPU-initialized HWSP tail before admitting work.
 constexpr bool resetMatches(uint32_t pointer,uint32_t hwspTail) {
     return pointer!=UINT32_MAX && (pointer&0x0F0FU)==((ResetIndex<<8)|ResetIndex) && hwspTail==ResetIndex;
+}
+
+// #299: mirror initial streamer construction on wake. Clear the CPU HWSP tail,
+// entries and software/native head and mark hardwareReady=false WITHOUT touching
+// ForceWake or MMIO before startGraphicsEngine() re-programs GFX_MODE bit 3 and
+// HWS_PGA; the MMIO CSB_PTR init then runs on the first post-wake submission.
+template<class IO>
+void prepareDeferredWake(State &state, IO &io, uint32_t &nativeHead, bool &hardwareReady) {
+	__atomic_store_n(&hardwareReady, false, __ATOMIC_RELEASE);
+	io.writeTail(ResetIndex);
+	for (uint32_t i = 0; i < Capacity; ++i)
+		io.writeEntry(i, Sentinel);
+	io.flushEntriesAndTail();
+	state.head = ResetIndex;
+	state.error = Error::None;
+	nativeHead = ResetIndex;
+}
+inline bool shouldProcessCSB(const bool &hardwareReady) {
+	return __atomic_load_n(&hardwareReady, __ATOMIC_ACQUIRE);
 }
 
 // IO readEntry is one aligned 64-bit HWSP load. nowNs is monotonic; delayUs(1)
