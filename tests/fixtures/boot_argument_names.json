@@ -154,5 +154,6 @@
   "-wex-skip-gputicks": [],
   "-wex-tgl-s0-csb-resync": [],
   "-wex-tgl-no-posh": [],
+  "-wex-tgl-regprobe": [],
   "-wex-tgl-edp-refdiag": ["-wex-tgl-displaywake-pwm"]
 }

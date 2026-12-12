@@ -2659,6 +2659,48 @@ void tglHostRegisters(uint64_t *q) {
  auto b=tglHostBase(); if (!b) return;
  for (uint32_t i=0;i<arrsize(tglHostRegs);++i) q[i]=*reinterpret_cast<volatile uint32_t *>(b+tglHostRegs[i]);
 }
+// -wex-tgl-regprobe: read-only register probe. Never writes MMIO and never
+// takes an extra forcewake. Sampled at the existing sparse RCS submit site
+// (inside the native render forcewake): DERRMR 0x44050 (#320: does the
+// command-stream scanline unmask ever land?), GPGPU preemption level 0x20E4
+// (#239 cause 3), and RCS ACTHD/EXECLIST_STATUS/IPEHR. DERRMR is a display
+// register, so TGLRegProbeLive also reads it live when serialized.
+enum TGLRegProbeSlot : unsigned {
+ RPSamples, RPDerrmrAllMasked, RPDerrmrOther, RPDerrmrLast, RPDerrmrLastOther,
+ RPDerrmrOr, RPDerrmrAnd, RPPreemptLast, RPPreemptChanges, RPActhdLast,
+ RPExeclistLoLast, RPExeclistHiLast, RPIpehrLast, RPExeclistBit30, RPSlots
+};
+static bool tglRegProbeEnabled;
+static uint32_t tglRegProbe[RPSlots] {0,0,0,0,0,0,UINT32_MAX};
+static void tglRegProbeSample(volatile uint8_t *b) {
+ auto rd=[b](uint32_t o){return *reinterpret_cast<volatile uint32_t *>(b+o);};
+ const uint32_t derrmr=rd(0x44050),preempt=rd(0x20E4),acthd=rd(0x2074),
+  lo=rd(0x2234),hi=rd(0x2238),ipehr=rd(0x2068);
+ auto p=tglRegProbe;
+ __atomic_fetch_add(&p[RPSamples],1,__ATOMIC_RELAXED);
+ if(derrmr==UINT32_MAX)__atomic_fetch_add(&p[RPDerrmrAllMasked],1,__ATOMIC_RELAXED);
+ else {__atomic_fetch_add(&p[RPDerrmrOther],1,__ATOMIC_RELAXED);__atomic_store_n(&p[RPDerrmrLastOther],derrmr,__ATOMIC_RELAXED);}
+ __atomic_store_n(&p[RPDerrmrLast],derrmr,__ATOMIC_RELAXED);
+ __atomic_fetch_or(&p[RPDerrmrOr],derrmr,__ATOMIC_RELAXED);
+ __atomic_fetch_and(&p[RPDerrmrAnd],derrmr,__ATOMIC_RELAXED);
+ if(__atomic_exchange_n(&p[RPPreemptLast],preempt,__ATOMIC_RELAXED)!=preempt && p[RPSamples]>1)
+  __atomic_fetch_add(&p[RPPreemptChanges],1,__ATOMIC_RELAXED);
+ __atomic_store_n(&p[RPActhdLast],acthd,__ATOMIC_RELAXED);
+ __atomic_store_n(&p[RPExeclistLoLast],lo,__ATOMIC_RELAXED);
+ __atomic_store_n(&p[RPExeclistHiLast],hi,__ATOMIC_RELAXED);
+ __atomic_store_n(&p[RPIpehrLast],ipehr,__ATOMIC_RELAXED);
+ if(lo&(1U<<30))__atomic_fetch_add(&p[RPExeclistBit30],1,__ATOMIC_RELAXED);
+}
+// TGLRegProbeLive: revision 1, enabled, RPSlots values, live-read valid, live DERRMR.
+bool tglRegProbeSerialize(void *,void *,OSSerialize *serializer) {
+ uint32_t out[2+RPSlots+2] {1,__atomic_load_n(&tglRegProbeEnabled,__ATOMIC_RELAXED)?1U:0U};
+ for(unsigned i=0;i<RPSlots;++i)out[2+i]=__atomic_load_n(&tglRegProbe[i],__ATOMIC_RELAXED);
+ if(out[1] && __atomic_load_n(&tglHost.startupDone,__ATOMIC_ACQUIRE)) if(auto b=tglHostBase()) {
+  out[2+RPSlots]=1;out[3+RPSlots]=*reinterpret_cast<volatile uint32_t *>(b+0x44050);
+ }
+ auto data=OSData::withBytes(out,sizeof(out));if(!data)return false;
+ const bool ok=data->serialize(serializer);data->release();return ok;
+}
 // Bounded RCS execution receipts. Read only during an existing acquired render
 // wake: the submit bracket or a successful native multithreaded wake call. No
 // timer, extra wake, register write, pop/FIFO port, allocation or GPU request.
@@ -13317,6 +13359,14 @@ bool XE::processTGLAccelerator(KernelPatcher &patcher, size_t index, mach_vm_add
 					IORegistryEntry::getRegistryRoot()->setProperty("TGLNoPOSHLive",live);live->release();
 				}
 			}
+			// -wex-tgl-regprobe: read-only; samples ride on the existing RCS submit site.
+			if(checkKernelArgument("-wex-tgl-regprobe") && !adlnDetected) {
+				__atomic_store_n(&tglRegProbeEnabled,true,__ATOMIC_RELEASE);
+				IORegistryEntry::getRegistryRoot()->setProperty("TGLRegProbeReady",true);
+				if(auto live=OSSerializer::forTarget(nullptr,tglRegProbeSerialize)) {
+					IORegistryEntry::getRegistryRoot()->setProperty("TGLRegProbeLive",live);live->release();
+				}
+			}
 			// Linux Gen12 Wa_18022495364: an INDIRECT_CTX cache invalidation,
 			// distinct from ring PIPE_CONTROL. Keep the per-context batch intact.
 			bool contextCacheOK=!contextCacheRequested;
@@ -18152,6 +18202,7 @@ void XE::wrapTGLHostSubmit(void *streamer,uint32_t flags) {
    tglRPCSPowerObserve(renderWakeOwner,context,n,0);
   }
   if (cpsOrdinal<=8 || !(cpsOrdinal&255)) if (auto b=tglHostBase()) {
+   if(__atomic_load_n(&tglRegProbeEnabled,__ATOMIC_RELAXED))tglRegProbeSample(b);
    const auto mcrBefore=*reinterpret_cast<volatile uint32_t *>(b+0xFDC);
    const auto row=*reinterpret_cast<volatile uint32_t *>(b+0xE4F4);
    const auto mcrAfter=*reinterpret_cast<volatile uint32_t *>(b+0xFDC);
