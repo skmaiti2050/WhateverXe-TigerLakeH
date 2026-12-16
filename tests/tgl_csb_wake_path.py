@@ -4,7 +4,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "WhateverXe" / "kern_xe.cpp"
-text = SOURCE.read_text()
+# The IRQ lifecycle wrappers live in the shared host IRQ include.
+text = SOURCE.read_text() + (ROOT / "WhateverXe" / "kern_tgl_host_irq.inc").read_text()
 
 
 def body(marker):

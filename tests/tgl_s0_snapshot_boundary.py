@@ -4,7 +4,7 @@ shutdown occurring before the sleep callback. No real GPU/MMIO is accessed."""
 from pathlib import Path
 import subprocess,tempfile
 ROOT=Path(__file__).resolve().parents[1]
-text=(ROOT/'WhateverXe/kern_xe.cpp').read_text()
+text=(ROOT/'WhateverXe/kern_xe.cpp').read_text()+(ROOT/'WhateverXe/kern_tgl_host_irq.inc').read_text()
 def function(marker):
     a=text.index(marker);b=text.index('{',a+len(marker));d=0
     for i in range(b,len(text)):

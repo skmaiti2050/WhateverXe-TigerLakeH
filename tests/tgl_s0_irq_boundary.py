@@ -56,7 +56,8 @@ assert source[0x3C408:0x3C40B] == bytes.fromhex("48 89 f7")
 assert branch(0x3C40B,0xE8) == 0x90A41
 print("PASS exact native power callback ABIs, alternate IRQ/reset order and validator entry identity")
 
-source_code = (Path(__file__).resolve().parents[1] / "WhateverXe" / "kern_xe.cpp").read_text()
+source_code = "".join((Path(__file__).resolve().parents[1] / "WhateverXe" / name).read_text()
+                      for name in ("kern_xe.cpp", "kern_tgl_host_irq.inc"))
 for item in (
     '__ZN17IGInterruptBridge15systemWillSleepEv',
     '__ZN17IGInterruptBridge17disableInterruptsEv',
